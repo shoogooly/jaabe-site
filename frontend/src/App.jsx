@@ -62,7 +62,8 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
   };
   const startRailDrag = event => {
     if (event.pointerType !== 'mouse' || event.button !== 0 || list.length < 2) return;
-    railDrag.current = {pointerId:event.pointerId, x:event.clientX, left:event.currentTarget.scrollLeft, moved:false};
+    const targetIndex = Number(event.target.dataset.galleryIndex);
+    railDrag.current = {pointerId:event.pointerId, x:event.clientX, left:event.currentTarget.scrollLeft, moved:false, targetIndex:Number.isInteger(targetIndex) ? targetIndex : null};
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.classList.add('is-dragging');
   };
@@ -80,11 +81,15 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
     railDrag.current = null;
     event.currentTarget.classList.remove('is-dragging');
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (drag.moved) {
+      const nearest = Math.round(event.currentTarget.scrollLeft / event.currentTarget.clientWidth);
+      requestAnimationFrame(() => move(nearest));
+    } else if (drag.targetIndex !== null) setExpanded(drag.targetIndex);
     setTimeout(() => { ignoreImageClick.current = false; }, 0);
   };
   const startLightboxDrag = event => {
     if (event.button !== 0 || list.length < 2) return;
-    lightboxDrag.current = {pointerId:event.pointerId, x:event.clientX};
+    lightboxDrag.current = {pointerId:event.pointerId, x:event.clientX, direction:0, settling:false};
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.classList.add('is-dragging');
   };
@@ -98,17 +103,27 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
     const drag = lightboxDrag.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const distance = event.clientX - drag.x;
-    lightboxDrag.current = null;
     event.currentTarget.classList.remove('is-dragging');
-    event.currentTarget.style.removeProperty('--drag-x');
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (distance < -45) setExpanded(current => (current + 1) % list.length);
-    if (distance > 45) setExpanded(current => (current - 1 + list.length) % list.length);
+    drag.direction = distance < -45 ? 1 : distance > 45 ? -1 : 0;
+    drag.settling = true;
+    event.currentTarget.classList.add('is-settling');
+    event.currentTarget.style.setProperty('--drag-x', `${drag.direction ? -drag.direction * event.currentTarget.clientWidth : 0}px`);
+  };
+  const finishLightboxMotion = event => {
+    if (event.propertyName !== 'transform') return;
+    const drag = lightboxDrag.current;
+    if (!drag?.settling) return;
+    const square = event.currentTarget.parentElement;
+    lightboxDrag.current = null;
+    square.classList.remove('is-dragging', 'is-settling');
+    square.style.removeProperty('--drag-x');
+    if (drag.direction) setExpanded(current => (current + drag.direction + list.length) % list.length);
   };
   const lightbox = expanded !== null && <div className="product-lightbox-backdrop" role="dialog" aria-modal="true" aria-label={`نمایش بزرگ تصاویر ${name}`} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(null); }}>
     <div className="product-lightbox">
       <button type="button" autoFocus className="lightbox-close" aria-label="بستن تصویر" onClick={() => setExpanded(null)}><X/></button>
-      <div className="lightbox-square" onPointerDown={startLightboxDrag} onPointerMove={dragLightbox} onPointerUp={endLightboxDrag} onPointerCancel={endLightboxDrag}><img src={asset(list[expanded])} alt={`${name}؛ تصویر بزرگ ${digits(expanded + 1)}`}/></div>
+      <div className="lightbox-square" onPointerDown={startLightboxDrag} onPointerMove={dragLightbox} onPointerUp={endLightboxDrag} onPointerCancel={endLightboxDrag}><div className="lightbox-track" onTransitionEnd={finishLightboxMotion}>{[-1,0,1].map(offset => { const imageIndex=(expanded+offset+list.length)%list.length; return <img key={`${expanded}-${offset}`} src={asset(list[imageIndex])} alt={offset===0?`${name}؛ تصویر بزرگ ${digits(expanded + 1)}`:''} aria-hidden={offset!==0}/>; })}</div></div>
       {list.length > 1 && <><button type="button" className="lightbox-arrow right" aria-label="تصویر قبلی" onClick={() => setExpanded(current => (current - 1 + list.length) % list.length)}><ChevronRight/></button><button type="button" className="lightbox-arrow left" aria-label="تصویر بعدی" onClick={() => setExpanded(current => (current + 1) % list.length)}><ChevronLeft/></button></>}
       <div className="lightbox-caption"><b>{name}</b><span>{digits(expanded + 1)} از {digits(list.length)}</span></div>
     </div>
@@ -118,7 +133,7 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
       onPointerDown={startRailDrag} onPointerMove={dragRail} onPointerUp={endRailDrag} onPointerCancel={endRailDrag}
       onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); move(index + (event.key === 'ArrowRight' ? 1 : -1)); } }}
       onScroll={event => { const el = event.currentTarget; setIndex(Math.round(el.scrollLeft / el.clientWidth)); }}>
-      {list.map((url, i) => <img key={url + i} src={asset(url)} alt={`${name}؛ تصویر ${digits(i + 1)}`} loading="lazy" decoding="async" draggable="false" role="button" tabIndex="0" aria-label={`بزرگ‌نمایی تصویر ${digits(i + 1)} از ${name}`} onClick={() => { if (!ignoreImageClick.current) setExpanded(i); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setExpanded(i); } }}/>)}
+      {list.map((url, i) => <img key={url + i} data-gallery-index={i} src={asset(url)} alt={`${name}؛ تصویر ${digits(i + 1)}`} loading="lazy" decoding="async" draggable="false" role="button" tabIndex="0" aria-label={`بزرگ‌نمایی تصویر ${digits(i + 1)} از ${name}`} onClick={() => { if (!ignoreImageClick.current) setExpanded(i); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setExpanded(i); } }}/>)}
     </div>
     {list.length > 1 && <>
       <button type="button" aria-label={`تصویر قبلی ${name}`} className="gallery-arrow right" onClick={() => move(index - 1)}><ChevronRight/></button>
