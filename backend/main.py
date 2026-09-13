@@ -19,7 +19,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse
@@ -1390,11 +1390,12 @@ def process_bale_update(update: dict):
         pass
 
 @app.post("/api/bale/webhook/{secret}")
-async def bale_webhook(secret: str, request: Request):
+async def bale_webhook(secret: str, request: Request, background_tasks: BackgroundTasks):
     settings = get_bale_settings()
     if not settings.get("enabled") or not secrets.compare_digest(secret, settings.get("webhook_secret", "")):
         raise HTTPException(404, "Not found")
-    process_bale_update(await request.json())
+    update = await request.json()
+    background_tasks.add_task(process_bale_update, update)
     return {"ok": True}
 
 
@@ -1425,8 +1426,8 @@ def bale_webhook_watch_loop():
     while True:
         try:
             ensure_bale_webhook()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"Bale webhook check failed: {exc}", flush=True)
         time.sleep(300)
 
 
