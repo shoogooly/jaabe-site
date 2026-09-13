@@ -1399,6 +1399,35 @@ async def bale_webhook(secret: str, request: Request):
 
 
 _bale_poll_thread = None
+_bale_webhook_watch_thread = None
+
+
+def expected_bale_webhook(settings: dict) -> str:
+    site_url = str(settings.get("site_url") or "").strip().rstrip("/")
+    secret = str(settings.get("webhook_secret") or "").strip()
+    if not site_url.startswith("https://") or not secret:
+        return ""
+    return site_url + "/api/bale/webhook/" + secret
+
+
+def ensure_bale_webhook() -> bool:
+    settings = get_bale_settings()
+    expected = expected_bale_webhook(settings)
+    if not settings.get("enabled") or not settings.get("bot_token") or not expected:
+        return False
+    info = bale_api("getWebhookInfo", token=settings["bot_token"]) or {}
+    if info.get("url") != expected:
+        bale_api("setWebhook", {"url": expected}, token=settings["bot_token"])
+    return True
+
+
+def bale_webhook_watch_loop():
+    while True:
+        try:
+            ensure_bale_webhook()
+        except Exception:
+            pass
+        time.sleep(300)
 
 
 def bale_polling_loop():
@@ -1406,7 +1435,8 @@ def bale_polling_loop():
     while True:
         settings = get_bale_settings()
         token = settings.get("bot_token", "")
-        local_mode = bool(settings.get("enabled") and token and not settings.get("site_url"))
+        polling_enabled = os.getenv("JAABE_BALE_POLLING", "").strip().lower() in {"1", "true", "yes", "on"}
+        local_mode = bool(polling_enabled and settings.get("enabled") and token and not settings.get("site_url"))
         if not local_mode:
             prepared_token = ""
             time.sleep(3)
@@ -1428,7 +1458,7 @@ def bale_polling_loop():
 
 @app.on_event("startup")
 def start_background_services():
-    global _bale_poll_thread, _customer_logo_cleanup_thread
+    global _bale_poll_thread, _bale_webhook_watch_thread, _customer_logo_cleanup_thread
     cleanup_expired_customer_logos()
     cleanup_abandoned_customer_uploads()
     if _customer_logo_cleanup_thread is None or not _customer_logo_cleanup_thread.is_alive():
@@ -1437,6 +1467,9 @@ def start_background_services():
     if _bale_poll_thread is None or not _bale_poll_thread.is_alive():
         _bale_poll_thread = threading.Thread(target=bale_polling_loop, name="bale-polling", daemon=True)
         _bale_poll_thread.start()
+    if _bale_webhook_watch_thread is None or not _bale_webhook_watch_thread.is_alive():
+        _bale_webhook_watch_thread = threading.Thread(target=bale_webhook_watch_loop, name="bale-webhook-watch", daemon=True)
+        _bale_webhook_watch_thread.start()
 
 @app.get("/api/catalog")
 def catalog():
