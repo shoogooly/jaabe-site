@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DatePickerPackage from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
 import persian_fa from 'react-date-object/locales/persian_fa';
@@ -24,8 +25,6 @@ async function request(path, options = {}) {
   return body;
 }
 
-import { createPortal } from 'react-dom';
-
 function Logo() {
   return <a className="brand" href="/" aria-label="بازگشت به صفحه اصلی حک نگار"><div className="brand-mark"><img src="/hakkar-logo.png?v=2" alt="لوگوی تولیدی حک نگار" /></div><div><h1>تولیدی جعبه جواهرات حک نگار</h1><p>فروش عمده ویژه طلافروشی‌ها</p></div></a>;
 }
@@ -34,6 +33,9 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
   const [index, setIndex] = useState(0);
   const [expanded, setExpanded] = useState(null);
   const rail = useRef(null);
+  const railDrag = useRef(null);
+  const ignoreImageClick = useRef(false);
+  const lightboxDrag = useRef(null);
   const list = images.length ? images : ['/jewelry-box.png'];
   const imageKey = images.join('|');
   useEffect(() => { setIndex(0); setExpanded(null); if (rail.current) rail.current.scrollLeft = 0; }, [imageKey]);
@@ -58,19 +60,65 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
     el.scrollTo({left: ((next + list.length) % list.length) * el.clientWidth,
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
   };
+  const startRailDrag = event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0 || list.length < 2) return;
+    railDrag.current = {pointerId:event.pointerId, x:event.clientX, left:event.currentTarget.scrollLeft, moved:false};
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.classList.add('is-dragging');
+  };
+  const dragRail = event => {
+    const drag = railDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const distance = event.clientX - drag.x;
+    if (Math.abs(distance) > 5) drag.moved = true;
+    event.currentTarget.scrollLeft = drag.left - distance;
+  };
+  const endRailDrag = event => {
+    const drag = railDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    ignoreImageClick.current = drag.moved;
+    railDrag.current = null;
+    event.currentTarget.classList.remove('is-dragging');
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    setTimeout(() => { ignoreImageClick.current = false; }, 0);
+  };
+  const startLightboxDrag = event => {
+    if (event.button !== 0 || list.length < 2) return;
+    lightboxDrag.current = {pointerId:event.pointerId, x:event.clientX};
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.classList.add('is-dragging');
+  };
+  const dragLightbox = event => {
+    const drag = lightboxDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const distance = Math.max(-110, Math.min(110, event.clientX - drag.x));
+    event.currentTarget.style.setProperty('--drag-x', `${distance}px`);
+  };
+  const endLightboxDrag = event => {
+    const drag = lightboxDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const distance = event.clientX - drag.x;
+    lightboxDrag.current = null;
+    event.currentTarget.classList.remove('is-dragging');
+    event.currentTarget.style.removeProperty('--drag-x');
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (distance < -45) setExpanded(current => (current + 1) % list.length);
+    if (distance > 45) setExpanded(current => (current - 1 + list.length) % list.length);
+  };
   const lightbox = expanded !== null && <div className="product-lightbox-backdrop" role="dialog" aria-modal="true" aria-label={`نمایش بزرگ تصاویر ${name}`} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(null); }}>
     <div className="product-lightbox">
       <button type="button" autoFocus className="lightbox-close" aria-label="بستن تصویر" onClick={() => setExpanded(null)}><X/></button>
-      <div className="lightbox-square"><img src={asset(list[expanded])} alt={`${name}؛ تصویر بزرگ ${digits(expanded + 1)}`}/></div>
+      <div className="lightbox-square" onPointerDown={startLightboxDrag} onPointerMove={dragLightbox} onPointerUp={endLightboxDrag} onPointerCancel={endLightboxDrag}><img src={asset(list[expanded])} alt={`${name}؛ تصویر بزرگ ${digits(expanded + 1)}`}/></div>
       {list.length > 1 && <><button type="button" className="lightbox-arrow right" aria-label="تصویر قبلی" onClick={() => setExpanded(current => (current - 1 + list.length) % list.length)}><ChevronRight/></button><button type="button" className="lightbox-arrow left" aria-label="تصویر بعدی" onClick={() => setExpanded(current => (current + 1) % list.length)}><ChevronLeft/></button></>}
       <div className="lightbox-caption"><b>{name}</b><span>{digits(expanded + 1)} از {digits(list.length)}</span></div>
     </div>
   </div>;
   return <div className="gallery" role="region" aria-label={`تصاویر ${name}`}>
     <div className="gallery-rail" ref={rail} dir="ltr" tabIndex={list.length > 1 ? 0 : -1}
+      onPointerDown={startRailDrag} onPointerMove={dragRail} onPointerUp={endRailDrag} onPointerCancel={endRailDrag}
       onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); move(index + (event.key === 'ArrowRight' ? 1 : -1)); } }}
       onScroll={event => { const el = event.currentTarget; setIndex(Math.round(el.scrollLeft / el.clientWidth)); }}>
-      {list.map((url, i) => <img key={url + i} src={asset(url)} alt={`${name}؛ تصویر ${digits(i + 1)}`} loading="lazy" decoding="async" draggable="false" role="button" tabIndex="0" aria-label={`بزرگ‌نمایی تصویر ${digits(i + 1)} از ${name}`} onClick={() => setExpanded(i)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setExpanded(i); } }}/>)}
+      {list.map((url, i) => <img key={url + i} src={asset(url)} alt={`${name}؛ تصویر ${digits(i + 1)}`} loading="lazy" decoding="async" draggable="false" role="button" tabIndex="0" aria-label={`بزرگ‌نمایی تصویر ${digits(i + 1)} از ${name}`} onClick={() => { if (!ignoreImageClick.current) setExpanded(i); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setExpanded(i); } }}/>)}
     </div>
     {list.length > 1 && <>
       <button type="button" aria-label={`تصویر قبلی ${name}`} className="gallery-arrow right" onClick={() => move(index - 1)}><ChevronRight/></button>
