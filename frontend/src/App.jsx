@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import DatePickerPackage from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
 import persian_fa from 'react-date-object/locales/persian_fa';
@@ -88,7 +88,7 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
     setTimeout(() => { ignoreImageClick.current = false; }, 0);
   };
   const startLightboxDrag = event => {
-    if (event.button !== 0 || list.length < 2) return;
+    if (event.pointerType === 'mouse' || event.button !== 0 || list.length < 2) return;
     lightboxDrag.current = {pointerId:event.pointerId, x:event.clientX, direction:0, settling:false};
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.classList.add('is-dragging');
@@ -116,9 +116,9 @@ function Gallery({ images = [], name = 'جعبه جواهرات' }) {
     if (!drag?.settling) return;
     const square = event.currentTarget.parentElement;
     lightboxDrag.current = null;
+    if (drag.direction) flushSync(() => setExpanded(current => (current + drag.direction + list.length) % list.length));
     square.classList.remove('is-dragging', 'is-settling');
     square.style.removeProperty('--drag-x');
-    if (drag.direction) setExpanded(current => (current + drag.direction + list.length) % list.length);
   };
   const lightbox = expanded !== null && <div className="product-lightbox-backdrop" role="dialog" aria-modal="true" aria-label={`نمایش بزرگ تصاویر ${name}`} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(null); }}>
     <div className="product-lightbox">

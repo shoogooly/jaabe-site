@@ -273,6 +273,7 @@
 .product-lightbox{position:relative;width:min(680px,calc(100vw - 48px),calc(100dvh - 100px));padding:18px 18px 14px;border:1px solid rgba(221,190,119,.55);border-radius:18px;background:#fff;box-shadow:0 28px 80px rgba(0,0,0,.38);animation:lightbox-rise .24s cubic-bezier(.2,.75,.25,1) both}
 .lightbox-square{width:100%;aspect-ratio:1;overflow:hidden;border-radius:12px;background:#f5f3ed;touch-action:pan-y;cursor:grab;user-select:none;direction:ltr}
 .lightbox-square.is-dragging{cursor:grabbing}
+@media(hover:hover) and (pointer:fine){.lightbox-square{cursor:default}}
 .lightbox-track{display:flex;width:300%;height:100%;transform:translateX(calc(-33.333333% + var(--drag-x,0px)));will-change:transform}
 .lightbox-square.is-settling .lightbox-track{transition:transform .28s cubic-bezier(.22,.7,.25,1)}
 .lightbox-track img{display:block;flex:0 0 33.333333%;width:33.333333%;height:100%;padding:12px;object-fit:contain;background:#f6f5f1;pointer-events:none}
