@@ -24,33 +24,60 @@ async function request(path, options = {}) {
   return body;
 }
 
+import { createPortal } from 'react-dom';
+
 function Logo() {
-  return <div className="brand"><div className="brand-mark"><img src="/hakkar-logo.png?v=2" alt="لوگوی تولیدی حک نگار" /></div><div><h1>تولیدی جعبه جواهرات حک نگار</h1><p>فروش عمده ویژه طلافروشی‌ها</p></div></div>;
+  return <a className="brand" href="/" aria-label="بازگشت به صفحه اصلی حک نگار"><div className="brand-mark"><img src="/hakkar-logo.png?v=2" alt="لوگوی تولیدی حک نگار" /></div><div><h1>تولیدی جعبه جواهرات حک نگار</h1><p>فروش عمده ویژه طلافروشی‌ها</p></div></a>;
 }
 
 function Gallery({ images = [], name = 'جعبه جواهرات' }) {
   const [index, setIndex] = useState(0);
+  const [expanded, setExpanded] = useState(null);
   const rail = useRef(null);
   const list = images.length ? images : ['/jewelry-box.png'];
   const imageKey = images.join('|');
-  useEffect(() => { setIndex(0); if (rail.current) rail.current.scrollLeft = 0; }, [imageKey]);
+  useEffect(() => { setIndex(0); setExpanded(null); if (rail.current) rail.current.scrollLeft = 0; }, [imageKey]);
+  useEffect(() => {
+    if (expanded === null) return;
+    const previousOverflow = document.body.style.overflow;
+    const onKeyDown = event => {
+      if (event.key === 'Escape') setExpanded(null);
+      if (event.key === 'ArrowRight') setExpanded(current => (current - 1 + list.length) % list.length);
+      if (event.key === 'ArrowLeft') setExpanded(current => (current + 1) % list.length);
+    };
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [expanded, list.length]);
   const move = next => {
     const el = rail.current;
     if (!el) return;
     el.scrollTo({left: ((next + list.length) % list.length) * el.clientWidth,
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
   };
+  const lightbox = expanded !== null && <div className="product-lightbox-backdrop" role="dialog" aria-modal="true" aria-label={`نمایش بزرگ تصاویر ${name}`} onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(null); }}>
+    <div className="product-lightbox">
+      <button type="button" autoFocus className="lightbox-close" aria-label="بستن تصویر" onClick={() => setExpanded(null)}><X/></button>
+      <div className="lightbox-square"><img src={asset(list[expanded])} alt={`${name}؛ تصویر بزرگ ${digits(expanded + 1)}`}/></div>
+      {list.length > 1 && <><button type="button" className="lightbox-arrow right" aria-label="تصویر قبلی" onClick={() => setExpanded(current => (current - 1 + list.length) % list.length)}><ChevronRight/></button><button type="button" className="lightbox-arrow left" aria-label="تصویر بعدی" onClick={() => setExpanded(current => (current + 1) % list.length)}><ChevronLeft/></button></>}
+      <div className="lightbox-caption"><b>{name}</b><span>{digits(expanded + 1)} از {digits(list.length)}</span></div>
+    </div>
+  </div>;
   return <div className="gallery" role="region" aria-label={`تصاویر ${name}`}>
     <div className="gallery-rail" ref={rail} dir="ltr" tabIndex={list.length > 1 ? 0 : -1}
       onKeyDown={event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); move(index + (event.key === 'ArrowRight' ? 1 : -1)); } }}
       onScroll={event => { const el = event.currentTarget; setIndex(Math.round(el.scrollLeft / el.clientWidth)); }}>
-      {list.map((url, i) => <img key={url + i} src={asset(url)} alt={`${name}؛ تصویر ${digits(i + 1)}`} loading="lazy" decoding="async" draggable="false"/>)}
+      {list.map((url, i) => <img key={url + i} src={asset(url)} alt={`${name}؛ تصویر ${digits(i + 1)}`} loading="lazy" decoding="async" draggable="false" role="button" tabIndex="0" aria-label={`بزرگ‌نمایی تصویر ${digits(i + 1)} از ${name}`} onClick={() => setExpanded(i)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setExpanded(i); } }}/>)}
     </div>
     {list.length > 1 && <>
       <button type="button" aria-label={`تصویر قبلی ${name}`} className="gallery-arrow right" onClick={() => move(index - 1)}><ChevronRight/></button>
       <button type="button" aria-label={`تصویر بعدی ${name}`} className="gallery-arrow left" onClick={() => move(index + 1)}><ChevronLeft/></button>
       <span className="image-count" aria-live="polite">{digits(index + 1)} / {digits(list.length)}</span>
     </>}
+    {lightbox && createPortal(lightbox, document.body)}
   </div>;
 }
 
