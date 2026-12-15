@@ -1,0 +1,237 @@
+"""Mobile sales, sharing the shop's products, stock and order ledger."""
+import hashlib
+import io
+import secrets
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, Header, HTTPException, UploadFile, Form, File, Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, ValidationError
+from PIL import Image, ImageOps
+
+if __package__:
+    from .order_pdf import order_pdf, TEHRAN
+else:
+    from order_pdf import order_pdf, TEHRAN
+
+
+def migrate(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS sales_agents(
+          id INTEGER PRIMARY KEY, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, active INTEGER DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS sales_orders(
+          order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+          agent_id INTEGER NOT NULL REFERENCES sales_agents(id), request_id TEXT NOT NULL,
+          engraving TEXT NOT NULL, UNIQUE(agent_id,request_id));
+        CREATE TABLE IF NOT EXISTS engraving_photos(
+          order_id INTEGER REFERENCES sales_orders(order_id) ON DELETE CASCADE,
+          position INTEGER, jpeg BLOB NOT NULL, PRIMARY KEY(order_id,position));
+        CREATE INDEX IF NOT EXISTS order_lines_by_order ON order_items(order_id);
+    """)
+    for table, field, definition in [
+        ("products", "loose_units", "INTEGER NOT NULL DEFAULT 0 CHECK(loose_units>=0)"),
+        ("order_items", "pieces", "INTEGER NOT NULL DEFAULT 0"),
+        ("order_items", "color", "TEXT NOT NULL DEFAULT ''"),
+    ]:
+        if field not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {field} {definition}")
+
+
+class Agent(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class Line(BaseModel):
+    product_id: int | None = Field(default=None, gt=0)
+    name: str = Field(default="", max_length=120)
+    color: str = Field(default="", max_length=80)
+    unit_price: int = Field(ge=0, le=10**10)
+    units_per_pack: int = Field(gt=0, le=100000)
+    quantity: int = Field(gt=0, le=100000)
+    unit: Literal["piece", "pack"]
+
+
+class Sale(BaseModel):
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    customer: str = Field(min_length=1, max_length=120)
+    engraving: str = Field(default="", max_length=3000)
+    notes: str = Field(default="", max_length=3000)
+    items: list[Line] = Field(min_length=1, max_length=300)
+
+
+def order_data(conn, row):
+    data = dict(row)
+    data["items"] = [dict(i) for i in conn.execute(
+        "SELECT * FROM order_items WHERE order_id=? ORDER BY id", (row["id"],))]
+    if row["payment_method"] == "sales":
+        info = conn.execute("""SELECT a.name agent,s.engraving,
+            (SELECT COUNT(*) FROM engraving_photos WHERE order_id=s.order_id) photo_count
+            FROM sales_orders s JOIN sales_agents a ON a.id=s.agent_id WHERE s.order_id=?""",
+            (row["id"],)).fetchone()
+        data.update(info)
+    return data
+
+
+def prepare_image(file):
+    try:
+        if file.size and file.size > 3 * 1024**2:
+            raise ValueError()
+        with Image.open(file.file) as image:
+            if image.format != "JPEG" or image.width * image.height > 5000000:
+                raise ValueError()
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.thumbnail((1800, 1800))
+            out = io.BytesIO()
+            image.save(out, format="JPEG", quality=88)
+            return out.getvalue()
+    except (ValueError, OSError, Image.DecompressionBombError):
+        raise HTTPException(400, "یکی از عکس‌ها قابل پردازش نیست. عکس دیگری انتخاب کنید.")
+
+
+def reserve(conn, line):
+    name, price, size = line.name.strip(), line.unit_price, line.units_per_pack
+    packs = line.quantity if line.unit == "pack" else 0
+    pieces = line.quantity if line.unit == "piece" else 0
+    count = packs * size + pieces
+    if line.product_id:
+        product = conn.execute("""SELECT p.* FROM products p JOIN categories c ON c.id=p.category_id
+            WHERE p.id=? AND p.active=1 AND c.active=1""", (line.product_id,)).fetchone()
+        if not product or (price, size) != (product["unit_price"], product["units_per_pack"]):
+            raise HTTPException(409, "مدل، قیمت یا بسته‌بندی تغییر کرده است. فهرست را به‌روز کنید.")
+        name = product["name"]
+        left = product["stock_packs"] * size + product["loose_units"] - count
+        if left < 0:
+            raise HTTPException(409, f"موجودی {name} کافی نیست")
+        conn.execute("UPDATE products SET stock_packs=?,loose_units=? WHERE id=?",
+                     (*divmod(left, size), line.product_id))
+    elif not name or not price:
+        raise HTTPException(400, "نام و قیمت محصول متفرقه را وارد کنید")
+    return (line.product_id or 0, name, packs, pieces, size, price, count * price, line.color.strip())
+
+
+def digest(code):
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def register(app, db, admin, owner, settings, logo_path, cleanup):
+    with db() as conn:
+        migrate(conn)
+
+    def authenticated_agent(authorization: str = Header(default="")):
+        with db() as conn:
+            agent = conn.execute("SELECT id,name FROM sales_agents WHERE digest=? AND active=1",
+                                 (digest(authorization.removeprefix("Bearer ")),)).fetchone()
+            if not agent:
+                raise HTTPException(401, "کد بازاریاب معتبر نیست یا دسترسی لغو شده است")
+            return dict(agent)
+
+    @app.get("/api/admin/sales.apk", dependencies=[Depends(admin)])
+    def apk():
+        return FileResponse(Path(__file__).resolve().parents[1] / "android" / "haknegar-sales.apk",
+                            filename="haknegar-sales.apk", media_type="application/vnd.android.package-archive")
+
+    @app.get("/api/admin/agents", dependencies=[Depends(owner)])
+    def agents():
+        with db() as conn:
+            return [dict(a) for a in conn.execute("SELECT id,name FROM sales_agents WHERE active=1 ORDER BY id DESC")]
+
+    @app.post("/api/admin/agents", dependencies=[Depends(owner)])
+    def add_agent(payload: Agent):
+        if not payload.name.strip():
+            raise HTTPException(400, "نام بازاریاب لازم است")
+        code = secrets.token_hex(12)
+        with db() as conn:
+            conn.execute("INSERT INTO sales_agents(name,digest) VALUES (?,?)", (payload.name.strip(), digest(code)))
+        return {"code": code}
+
+    @app.delete("/api/admin/agents/{agent_id}", dependencies=[Depends(owner)])
+    def disable_agent(agent_id: int):
+        with db() as conn:
+            conn.execute("UPDATE sales_agents SET active=0 WHERE id=?", (agent_id,))
+        return {"ok": True}
+
+    @app.get("/api/sales/me")
+    def profile(agent=Depends(authenticated_agent)):
+        return agent
+
+    @app.get("/api/sales/orders")
+    def history(agent=Depends(authenticated_agent)):
+        with db() as conn:
+            return [order_data(conn, row) for row in conn.execute("""SELECT o.id,o.order_number,o.shop_name,
+                o.status,o.created_at,o.notes,o.payment_method,o.total_price,o.estimated_ready_date
+                FROM orders o JOIN sales_orders s ON s.order_id=o.id
+                WHERE s.agent_id=? ORDER BY o.id DESC""", (agent["id"],))]
+
+    @app.post("/api/sales/orders")
+    def submit(payload: str = Form(...), photos: list[UploadFile] = File(default=[]),
+               agent=Depends(authenticated_agent)):
+        try:
+            sale = Sale.model_validate_json(payload)
+        except ValidationError:
+            raise HTTPException(400, "تعداد، قیمت، نام مشتری و مشخصات کالاها را بررسی کنید")
+        if not sale.customer.strip() or len(photos) > 6:
+            raise HTTPException(400, "نام مشتری لازم است و حداکثر ۶ عکس مجاز است")
+        images = [prepare_image(photo) for photo in photos]
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("""SELECT o.order_number,o.total_price FROM orders o
+              JOIN sales_orders s ON s.order_id=o.id WHERE s.agent_id=? AND s.request_id=?""",
+              (agent["id"], sale.request_id)).fetchone()
+            if existing:
+                return dict(existing)
+            lines = [reserve(conn, line) for line in sale.items]
+            total = sum(line[6] for line in lines)
+            if total > 9007199254740991:
+                raise HTTPException(400, "مبلغ سفارش بیش از حد مجاز است")
+            number = "HJ-S-" + secrets.token_hex(8).upper()
+            oid = conn.execute("""INSERT INTO orders(order_number,mobile,shop_name,address,city,shop_phone,
+              notes,payment_method,payment_status,status,total_price,created_at)
+              VALUES (?,'',?,'','','',?,'sales','pending','new',?,?)""",
+              (number, sale.customer.strip(), sale.notes, total, datetime.now(timezone.utc).isoformat())).lastrowid
+            conn.execute("INSERT INTO sales_orders VALUES (?,?,?,?)", (oid, agent["id"], sale.request_id, sale.engraving))
+            conn.executemany("""INSERT INTO order_items(order_id,product_id,product_name,packs,pieces,
+              units_per_pack,unit_price,line_total,color) VALUES (?,?,?,?,?,?,?,?,?)""",
+              [(oid, *line) for line in lines])
+            conn.executemany("INSERT INTO engraving_photos VALUES (?,?,?)",
+                             [(oid, pos, image) for pos, image in enumerate(images)])
+            return {"order_number": number, "total_price": total}
+
+    @app.get("/api/admin/orders/{oid}/engraving/{position}", dependencies=[Depends(admin)])
+    def photo(oid: int, position: int):
+        with db() as conn:
+            image = conn.execute("SELECT jpeg FROM engraving_photos WHERE order_id=? AND position=?",
+                                 (oid, position)).fetchone()
+            if not image:
+                raise HTTPException(404, "عکس پیدا نشد")
+            return Response(image[0], media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+    def render(query, args, period=None):
+        cleanup()
+        with db() as conn:
+            rows = [order_data(conn, row) for row in conn.execute(query, args)]
+            if not rows:
+                raise HTTPException(404, "سفارشی پیدا نشد")
+            def attachments(order):
+                for row in conn.execute("SELECT jpeg FROM engraving_photos WHERE order_id=? ORDER BY position",
+                                        (order["id"],)):
+                    yield io.BytesIO(row[0])
+                logo = logo_path(order["logo_url"])
+                if logo and logo.is_file() and logo.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                    yield logo
+            content = order_pdf(rows, settings(), attachments, period)
+        return Response(content, media_type="application/pdf", headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/admin/orders/{oid}/invoice.pdf", dependencies=[Depends(admin)])
+    def invoice(oid: int):
+        return render("SELECT * FROM orders WHERE id=?", (oid,))
+
+    @app.get("/api/admin/report.pdf", dependencies=[Depends(admin)])
+    def report(start: date, end: date):
+        if start > end or end == date.max or start == date.min:
+            raise HTTPException(400, "بازهٔ تاریخ را بررسی کنید")
+        def midnight(day):
+            return datetime.combine(day, time.min, tzinfo=TEHRAN).astimezone(timezone.utc).isoformat()
+        return render("SELECT * FROM orders WHERE created_at>=? AND created_at<? ORDER BY created_at,id",
+                      (midnight(start), midnight(end + timedelta(days=1))), (start, end))

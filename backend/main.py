@@ -407,6 +407,8 @@ class ProductInput(BaseModel):
     unit_price: int = Field(ge=0)
     units_per_pack: int = Field(gt=0)
     stock_packs: int = Field(ge=0)
+    loose_units: int | None = Field(default=None, ge=0)
+    original_stock: list[int] | None = None
     description: str = ""
     active: bool = True
     images: list[str] = []
@@ -571,7 +573,7 @@ def serialize_product(conn, row):
 
 BALE_API_BASE = "https://tapi.bale.ai/bot{token}/{method}"
 ORDER_STATUS_FA = {"new": "جدید", "confirmed": "تأیید شده", "production": "در حال تولید", "shipped": "ارسال شده", "delivered": "تحویل شده", "cancelled": "لغو شده"}
-PAYMENT_FA = {"online": "پرداخت آنلاین", "cod": "پرداخت هنگام تحویل", "deposit": "بیعانه ۱۰ درصد"}
+PAYMENT_FA = {"sales": "بازاریاب", "online": "پرداخت آنلاین", "cod": "پرداخت هنگام تحویل", "deposit": "بیعانه ۱۰ درصد"}
 
 
 def get_bale_settings():
@@ -1543,7 +1545,11 @@ def create_order(payload: OrderInput):
                 "INSERT INTO order_items(order_id,product_id,product_name,packs,units_per_pack,unit_price,line_total) VALUES (?,?,?,?,?,?,?)",
                 (cursor.lastrowid, product["id"], product["name"], packs, product["units_per_pack"], product["unit_price"], line_total),
             )
-            conn.execute("UPDATE products SET stock_packs=stock_packs-? WHERE id=?", (packs, product["id"]))
+            updated = conn.execute("""UPDATE products SET stock_packs=stock_packs-?
+                WHERE id=? AND active=1 AND stock_packs>=? AND units_per_pack=? AND unit_price=?""",
+                (packs, product["id"], packs, product["units_per_pack"], product["unit_price"]))
+            if not updated.rowcount:
+                raise HTTPException(409, "قیمت یا موجودی تغییر کرده است. فهرست را به‌روز کنید.")
     notify_admin_new_order(order_number, total, payload, lines)
     if payload.bale_chat_id.strip():
         notify_bale_order(payload.bale_chat_id.strip(), f"✅ سفارش شما با کد {order_number} ثبت شد.\nمبلغ کل: {total:,} تومان\nزمان آماده‌شدن سفارش حدود ۲۰ روز است.\nبرای پیگیری، کد سفارش را در همین گفت‌وگو ارسال کنید.")
@@ -1591,7 +1597,7 @@ def track_order(order_number: str):
             raise HTTPException(404, "سفارشی با این کد پیدا نشد")
         data = dict(order)
         data["items"] = [dict(item) for item in conn.execute(
-            "SELECT product_name,packs,units_per_pack,unit_price,line_total FROM order_items WHERE order_id=? ORDER BY id", (order["id"],)
+            "SELECT product_name,packs,pieces,units_per_pack,unit_price,line_total FROM order_items WHERE order_id=? ORDER BY id", (order["id"],)
         )]
         data.pop("id", None)
         return data
@@ -1659,6 +1665,10 @@ def add_product(payload: ProductInput):
             "INSERT INTO products(category_id,name,dimensions,unit_price,units_per_pack,stock_packs,description,active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (payload.category_id, payload.name, payload.dimensions, payload.unit_price, payload.units_per_pack, payload.stock_packs, payload.description, int(payload.active), datetime.now(timezone.utc).isoformat()),
         )
+        if payload.loose_units:
+            if payload.loose_units >= payload.units_per_pack:
+                raise HTTPException(400, "موجودی تکی باید کمتر از یک بسته باشد")
+            conn.execute("UPDATE products SET loose_units=? WHERE id=?", (payload.loose_units, cursor.lastrowid))
         for index, url in enumerate(payload.images or ["/jewelry-box.png"]):
             conn.execute("INSERT INTO product_images(product_id,url,sort_order) VALUES (?,?,?)", (cursor.lastrowid, url, index))
         return {"id": cursor.lastrowid}
@@ -1667,8 +1677,16 @@ def add_product(payload: ProductInput):
 @app.put("/api/admin/products/{product_id}", dependencies=[Depends(require_admin)])
 def edit_product(product_id: int, payload: ProductInput):
     with db() as conn:
-        if not conn.execute("SELECT 1 FROM products WHERE id=?", (product_id,)).fetchone():
+        conn.execute("BEGIN IMMEDIATE")
+        stock = conn.execute("SELECT stock_packs,loose_units FROM products WHERE id=?", (product_id,)).fetchone()
+        if not stock:
             raise HTTPException(404, "محصول پیدا نشد")
+        if payload.original_stock and payload.original_stock != list(stock):
+            raise HTTPException(409, "موجودی تغییر کرده است. فهرست را تازه کنید.")
+        loose = stock["loose_units"] if payload.loose_units is None else payload.loose_units
+        if loose >= payload.units_per_pack:
+            raise HTTPException(400, "موجودی تکی باید کمتر از یک بسته باشد")
+        conn.execute("UPDATE products SET loose_units=? WHERE id=?", (loose, product_id))
         conn.execute(
             "UPDATE products SET category_id=?,name=?,dimensions=?,unit_price=?,units_per_pack=?,stock_packs=?,description=?,active=? WHERE id=?",
             (payload.category_id, payload.name, payload.dimensions, payload.unit_price, payload.units_per_pack, payload.stock_packs, payload.description, int(payload.active), product_id),
@@ -1724,9 +1742,7 @@ def orders():
     with db() as conn:
         result = []
         for order in conn.execute("SELECT * FROM orders ORDER BY created_at DESC, id DESC"):
-            data = dict(order)
-            data["items"] = [dict(i) for i in conn.execute("SELECT * FROM order_items WHERE order_id=?", (order["id"],))]
-            result.append(data)
+            result.append(sales.order_data(conn, order))
         return result
 
 
@@ -1756,6 +1772,14 @@ def update_order(order_id: int, payload: OrderUpdateInput):
     if updated["bale_chat_id"]:
         notify_bale_order(updated["bale_chat_id"], "🔔 سفارش شما به‌روزرسانی شد.\n" + format_tracking(dict(updated)))
     return {"ok": True}
+
+
+if __package__:
+    from . import sales
+else:
+    import sales
+
+sales.register(app, db, require_admin, require_owner, site_settings, customer_logo_file_path, cleanup_expired_customer_logos)
 
 
 # The production deployment serves the compiled React application from the

@@ -1,0 +1,16 @@
+.sales-tools{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))}
+.sales-tools section{padding:22px;border-radius:20px;border:1px solid #e6daca;background:white;min-width:0}
+.sales-tools section:last-child{grid-column:1/-1}
+.sales-tools h3,.sales-actions,.sales-agent,.sales-tools button,.sales-docs button{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sales-tools h3{margin:0;color:#332419}
+.sales-tools p{font-size:14px;color:#71604d;line-height:1.9}
+.sales-actions{margin:10px 0}
+.sales-actions label{display:grid;gap:5px;font-size:13px;flex:1}
+.sales-actions input{min-width:0;width:100%;border-radius:11px;padding:11px;border:1px solid #dccfbf;background:#fffcf8}
+.sales-tools form input{flex:1}
+.sales-secret{padding:12px;background:#fff2d6;overflow-wrap:anywhere;border-radius:14px}
+.sales-agent{justify-content:space-between;padding:10px 0;border-bottom:1px solid #eee}
+.sales-agent button{color:#932f26}
+.sales-docs p{white-space:pre-wrap;overflow-wrap:anywhere}
+.sales-tools .primary,.sales-docs .primary{padding:10px 15px}
+.sales-tools .rmdp-container{max-width:100%}

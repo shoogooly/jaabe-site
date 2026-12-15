@@ -11,3 +11,8 @@ frontend/node_modules/
 !.env.example
 .DS_Store
 Thumbs.db
+.backend_deps/
+.run-logs/
+.android-private/
+*.jks
+*.keystore
