@@ -21,9 +21,9 @@ pdfmetrics.registerFont(TTFont(FONT, str(Path(__file__).with_name("Vazirmatn.ttf
 BROWN, GOLD, PAPER = "#40271F", "#E1B474", "#FAF4EB"
 STATUS = dict(new="جدید", confirmed="تأیید شده", production="در حال تولید", shipped="ارسال شده",
               delivered="تحویل شده", cancelled="لغو شده")
-METHOD = dict(online="آنلاین", cod="هنگام تحویل", deposit="بیعانه", sales="بازاریاب")
+METHOD = dict(online="آنلاین", cod="پس از تحویل", deposit="بیعانه", sales="بازاریاب")
 PAID = dict(paid="پرداخت شده", deposit_paid="بیعانه پرداخت شده", failed="ناموفق",
-            pending="در انتظار پرداخت", cod="هنگام تحویل", deposit_pending="در انتظار بیعانه")
+            pending="در انتظار پرداخت", cod="پس از تحویل", deposit_pending="در انتظار بیعانه")
 
 
 def jalali(day):
@@ -142,15 +142,30 @@ def order_pdf(orders, settings, attachments, period=None):
         label(width-margin-8, y+17, code, 10)
         label(margin+8, y+17, jalali(local.date()) + local.strftime("   %H:%M"), 10, BROWN, "left")
         y += 31
-        paragraph("مشتری   " + order["shop_name"] + "     |     " +
+        paragraph(("مشتری   " + order["shop_name"] + "     |     " if order["shop_name"] else "") +
                   ("بازاریاب   " + order["agent"] if order.get("agent") else "سفارش سایت"))
         contact = [k+"   "+order[v] for k,v in [("موبایل","mobile"),("تلفن حکاکی","shop_phone"),
                    ("اینستاگرام","instagram"),("شهر","city"),("نشانی","address")] if order.get(v)]
         if contact:
             paragraph("    |    ".join(contact))
         state, method, paid = order["status"], order["payment_method"], order["payment_status"]
-        paragraph("    |    ".join([STATUS.get(state, state), METHOD.get(method, method), PAID.get(paid, paid)] +
-                   (["آماده‌سازی   " + order["estimated_ready_date"]] if order["estimated_ready_date"] else [])))
+        details = [
+            "وضعیت سفارش   " + STATUS.get(state, state),
+            "روش پرداخت   " + METHOD.get(method, method),
+            "وضعیت پرداخت   " + PAID.get(paid, paid),
+        ]
+        if order["estimated_ready_date"]:
+            details.append("زمان تقریبی آماده‌سازی   " + order["estimated_ready_date"])
+        # Wrap between fields so each label stays with its value.
+        line = ""
+        for field in details:
+            combined = line + "    |    " + field if line else field
+            if line and measured(combined, 10) > span - 16:
+                paragraph(line)
+                line = field
+            else:
+                line = combined
+        paragraph(line)
         if order.get("payment_amount"):
             paragraph("مبلغ درگاه   " + number(order["payment_amount"]) +
                       ("   |   مرجع   "+order["payment_ref_id"] if order["payment_ref_id"] else ""))

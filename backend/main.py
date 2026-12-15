@@ -23,7 +23,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPE
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
@@ -420,17 +420,26 @@ class OrderItemInput(BaseModel):
 
 
 class OrderInput(BaseModel):
-    mobile: str = Field(pattern=r"^09\d{9}$")
-    shop_name: str = Field(min_length=2, max_length=120)
-    address: str = Field(min_length=5, max_length=500)
+    mobile: str = Field(pattern=r"^09[0-9]{9}$")
     city: str = Field(min_length=2, max_length=80)
-    shop_phone: str = Field(min_length=5, max_length=200)
+    shop_name: str = Field(default="", max_length=120)
+    address: str = Field(default="", max_length=500)
+    shop_phone: str = Field(default="", max_length=200)
     instagram: str = ""
     logo_url: str = ""
     notes: str = ""
     bale_chat_id: str = Field(default="", max_length=80)
     payment_method: Literal["online", "cod", "deposit"]
     items: list[OrderItemInput] = Field(min_length=1)
+
+    @field_validator("mobile", "city", mode="before")
+    @classmethod
+    def clean_contact(cls, value):
+        if not isinstance(value, str):
+            return value
+        return value.replace("\u200c", "").replace("\u200b", "").strip().translate(
+            str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+        )
 
 
 def normalize_mobile(value: str) -> str:
@@ -573,7 +582,7 @@ def serialize_product(conn, row):
 
 BALE_API_BASE = "https://tapi.bale.ai/bot{token}/{method}"
 ORDER_STATUS_FA = {"new": "جدید", "confirmed": "تأیید شده", "production": "در حال تولید", "shipped": "ارسال شده", "delivered": "تحویل شده", "cancelled": "لغو شده"}
-PAYMENT_FA = {"sales": "بازاریاب", "online": "پرداخت آنلاین", "cod": "پرداخت هنگام تحویل", "deposit": "بیعانه ۱۰ درصد"}
+PAYMENT_FA = {"sales": "بازاریاب", "online": "پرداخت آنلاین", "cod": "پرداخت پس از تحویل", "deposit": "بیعانه ۱۰ درصد"}
 
 
 def get_bale_settings():
@@ -628,7 +637,7 @@ def bale_main_menu(chat_id: str):
 def format_tracking(order: dict) -> str:
     ready = order.get("estimated_ready_date") or "هنوز تعیین نشده"
     return (f"📦 وضعیت سفارش {order['order_number']}\n"
-            f"فروشگاه: {order['shop_name']}\n"
+            f"فروشگاه: {order['shop_name'] or 'ثبت نشده'}\n"
             f"وضعیت: {ORDER_STATUS_FA.get(order['status'], order['status'])}\n"
             f"روش پرداخت: {PAYMENT_FA.get(order['payment_method'], order['payment_method'])}\n"
             f"مبلغ کل: {order['total_price']:,} تومان\n"
@@ -1095,7 +1104,7 @@ def prompt_payment(chat_id: str, data: dict):
     set_bale_session(chat_id, "payment", data)
     bale_send(chat_id, "روش پرداخت را انتخاب کنید:", {"inline_keyboard": [
         [{"text": "💳 پرداخت کامل آنلاین", "callback_data": "pay:online"}],
-        [{"text": "📍 پرداخت هنگام تحویل؛ ویژه بهبهان", "callback_data": "pay:cod"}],
+        [{"text": "📍 پرداخت پس از تحویل؛ ویژه بهبهان", "callback_data": "pay:cod"}],
         [{"text": "💰 بیعانه ۱۰ درصد", "callback_data": "pay:deposit"}],
     ]})
 
@@ -1136,7 +1145,7 @@ def register_bale_order(chat_id: str, method: str, data: dict):
         bale_send(chat_id, "سبد خرید خالی است و سفارش ثبت نشد.")
         return
     if method == "cod" and data.get("city", "").strip().replace("‌", "") != "بهبهان":
-        bale_send(chat_id, "پرداخت هنگام تحویل فقط برای شهر بهبهان فعال است. روش دیگری انتخاب کنید.")
+        bale_send(chat_id, "پرداخت پس از تحویل فقط برای شهر بهبهان فعال است. روش دیگری انتخاب کنید.")
         prompt_payment(chat_id, data)
         return
     payload = OrderInput(mobile=data["mobile"], shop_name=data["shop_name"], address=data["address"], city=data["city"], shop_phone=data["shop_phone"], instagram=data.get("instagram", ""), logo_url=data.get("logo_url", ""), notes=data.get("notes", ""), bale_chat_id=chat_id, payment_method=method, items=[OrderItemInput(product_id=row["id"], packs=row["packs"]) for row in rows])
@@ -1144,7 +1153,7 @@ def register_bale_order(chat_id: str, method: str, data: dict):
     clear_bale_cart(chat_id)
     clear_bale_session(chat_id)
     if method == "cod":
-        bale_send(chat_id, f"✅ سفارش {result['order_number']} ثبت شد.\nپرداخت هنگام تحویل برای سفارش شما انتخاب شد.")
+        bale_send(chat_id, f"✅ سفارش {result['order_number']} ثبت شد.\nپرداخت پس از تحویل برای سفارش شما انتخاب شد.")
         return
     settings = get_bale_settings()
     payment_token = settings.get("payment_token", "")
@@ -1505,8 +1514,8 @@ def upload(file: UploadFile = File(...), purpose: str = Form("product")):
 
 @app.post("/api/orders")
 def create_order(payload: OrderInput):
-    if payload.payment_method == "cod" and payload.city.strip().replace("‌", "") != "بهبهان":
-        raise HTTPException(400, "پرداخت هنگام تحویل فقط برای شهر بهبهان فعال است")
+    if payload.payment_method == "cod" and payload.city != "بهبهان":
+        raise HTTPException(400, "پرداخت پس از تحویل فقط برای شهر بهبهان فعال است")
     payment_url, payment_authority, payment_amount = "", "", 0
     with db() as conn:
         lines, total = [], 0
