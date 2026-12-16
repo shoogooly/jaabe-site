@@ -7,16 +7,21 @@ const fa = n => Number(n).toLocaleString('fa-IR');
 const price = n => fa(n)+' تومان';
 const asDigits = v => v.replace(/[۰-۹٠-٩]/g, c => String(c.charCodeAt(0) & 15)).replace(/[^0-9]/g,'');
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2,'0')).join('');
-const storage = 'haknegar-sales-access';
+import {cached, savedAccess, remember, forget, saveOrder, outbox, deliver, device} from './salesOutbox';
+import {DatePicker,dateString,download} from './SalesAdmin';
+import Accounting from './Accounting';
+import {Download,Wallet} from 'lucide-react';
+import persian from 'react-date-object/calendars/persian';
+import locale from 'react-date-object/locales/persian_fa';
 const brand = <div className="sales-brand"><img src="/hakkar-logo.png" alt=""/><div><b>حک نگار</b><small>همراه فروش</small></div></div>;
 const networkError = e => e instanceof TypeError ? 'ارتباط با سایت برقرار نشد. اینترنت را بررسی کنید و دوباره تلاش کنید.' : e.message;
 
-async function resize(file) {
+async function resize(file,limit=1800) {
   const img = new Image();
   img.src = URL.createObjectURL(file);
   try {
     await img.decode();
-    const scale = Math.min(1, 1800 / Math.max(img.naturalWidth,img.naturalHeight));
+    const scale = Math.min(1, limit / Math.max(img.naturalWidth,img.naturalHeight));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(img.naturalWidth*scale);
     canvas.height = Math.round(img.naturalHeight*scale);
@@ -30,17 +35,228 @@ async function resize(file) {
   } finally { URL.revokeObjectURL(img.src); }
 }
 
-export default function Sales({request, asset, date, statuses}) {
+function Report({code,api,online,pending,manager}){
+  const [start,setStart]=useState(null);
+  const [end,setEnd]=useState(null);
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  async function get(){
+    const a=dateString(start), b=dateString(end);
+    if(a>b)return setError('تاریخ شروع باید پیش از پایان یا برابر آن باشد');
+    setError('');setBusy(true);
+    try{
+      if(device)device.report(code,a,b,false);
+      else await download(api,code,'order-sheet?start='+a+'&end='+b,'orders-'+a+'-'+b+'.pdf',false,'sales');
+    }catch(e){setError(networkError(e))}finally{setBusy(false)}
+  }
+  return <details className="sales-panel sales-report">
+    <summary><Download size={18}/>{manager?'گزارش همهٔ سفارش‌ها':'گزارش سفارش‌های من'}</summary>
+    <small>{manager?'سفارش‌های سایت و همهٔ بازاریاب‌ها':'سفارش‌های ثبت‌شده با کد شما'}، بدون قیمت</small>
+    {pending>0 && <small>سفارش‌های در صف پس از ثبت روی سایت در گزارش می‌آیند.</small>}
+    <div className="sales-row">{[[start,setStart,'شروع'],[end,setEnd,'پایان']].map(([value,onChange,label])=>
+      <div className="sales-date" key={label}>{label}<DatePicker {...{value,onChange,calendar:persian,locale}} editable={false} format="YYYY/MM/DD" calendarPosition="bottom-right" placeholder="تاریخ شمسی"/></div>)}</div>
+    <button className="sales-gold" disabled={!online||busy||!start||!end} onClick={get}><Download size={18}/>دانلود PDF</button>
+    {error&&<p className="sales-alert">{error}</p>}
+  </details>
+}
+
+const pictures='sales-thumbs-v1';
+async function cachePictures(catalog,asset){
+  if(!window.caches)return;
+  const cache=await caches.open(pictures);
+  const urls=new Set(catalog.flatMap(c=>c.products.map(p=>asset(p.images[0]))).filter(url=>url?.startsWith('/uploads/')));
+  for(const url of urls){
+    if(await cache.match(url))continue;
+    try{
+      const response=await fetch(url);
+      if(!response.ok||!response.headers.get('content-type')?.startsWith('image/'))continue;
+      const thumb=await resize(await response.blob(),240);
+      URL.revokeObjectURL(thumb.url);
+      await cache.put(url,new Response(thumb.blob));
+    }catch{if(!navigator.onLine)return}
+  }
+  for(const req of await cache.keys())if(!urls.has(new URL(req.url).pathname))await cache.delete(req);
+}
+
+function Picture({url}){
+  const [src,setSrc]=useState('/jewelry-box.png');
+  useEffect(()=>{
+    let live=true,thumb;
+    async function show(){
+      const cached=window.caches&&url&&await caches.match(url);
+      const blob=cached&&await cached.blob();
+      if(live)setSrc(blob?(thumb=URL.createObjectURL(blob)):url||'/jewelry-box.png');
+    }
+    show().catch(()=>{if(live)setSrc(url||'/jewelry-box.png')});
+    return ()=>{live=false;if(thumb)URL.revokeObjectURL(thumb)};
+  },[url]);
+  return <img loading="lazy" src={src} onError={()=>setSrc('/jewelry-box.png')} alt=""/>
+}
+
+export default function Sales({request, asset, date, statuses,api}) {
   const [page,setPage] = useState('home');
   const [target,setTarget] = useState('');
-  const [code,setCode] = useState(localStorage.getItem(storage)||'');
-  const [agent,setAgent] = useState('');
-  const [error,setError] = useState('');
-  const [busy,setBusy] = useState(false);
-  const [receipt,setReceipt] = useState(null);
-  const [catalog,setCatalog] = useState([]);
-  const [history,setHistory] = useState([]);
-  const dirty = useRef(false);
+  const [code,setCode] = useState(savedAccess);
+  const [profile,setProfile]=useState(()=>cached(savedAccess()));
+  const [catalog,setCatalog]=useState(()=>profile?.catalog||[]);
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [receipt,setReceipt]=useState('');
+  const [history,setHistory]=useState([]);
+  const [queue,setPending]=useState([]);
+  const pending=queue.filter(q=>q.kind!=='expense');
+  const manager=profile?.me.role==='manager';
+  const [revision,setRevision]=useState(0);
+  const inspection=useRef(0);
+  const [online,setOnline]=useState(navigator.onLine);
+  const [refreshing,setRefreshing]=useState(false);
+  const agent=profile?.me.name;
+  const pageRef=useRef(page);pageRef.current=page;
+  const dirty=useRef(false);
+  const refreshingKey=useRef(null);
+  const lastPending=useRef([]);
+  const queuedId=useRef('');
+  const historyVersion=useRef(0);
+
+  function logout(){
+    forget(); setProfile(null);setHistory([]);setCatalog([]);setCode('');setPending([]);
+    queuedId.current='';lastPending.current=[];setPage('home');setReceipt('');
+    historyVersion.current++;
+  }
+
+  async function loadHistory(key){
+    if (!navigator.onLine || !key) return;
+    const generation=++historyVersion.current;
+    try{
+      const data=await request('/api/sales/orders',{headers:{Authorization:'Bearer '+key},cache:'no-store'});
+      if(key!==savedAccess() || generation!==historyVersion.current)return;
+      if(!Array.isArray(data))throw Error('دریافت سوابق ممکن نشد');
+      setHistory(data);setError('');
+    }catch(e){if(key===savedAccess() && generation===historyVersion.current)setError(networkError(e))}
+  }
+
+  async function sync(key,manual=false){
+    if(!key || key!==savedAccess())return;
+    try{
+      await deliver(request,key,manual);
+      await inspect(key);
+    }catch(e){if(key===savedAccess())setError(networkError(e))}
+  }
+  async function inspect(key){
+    const seq=++inspection.current;
+    const rows=await outbox(key);
+    if(seq!==inspection.current)return;
+    if(key!==savedAccess())return;
+    const ids=rows.map(r=>r.payload.request_id);
+    const confirmed=lastPending.current.some(id=>!ids.includes(id));
+    lastPending.current=ids;
+    setPending(rows);
+    if(queuedId.current && !ids.includes(queuedId.current)){
+      queuedId.current='';
+      setReceipt('سایت سفارش را تأیید کرد و نسخهٔ گوشی پاک شد.');
+    }
+    if(confirmed){setRevision(v=>v+1);if(pageRef.current==='history')loadHistory(key)}
+  }
+
+  async function refresh(key,manual=false,login=false){
+    if(!navigator.onLine){
+      if(login)throw Error('برای اولین ورود و دریافت مدل‌ها به اینترنت وصل شوید.');
+      return;
+    }
+    if(!login && refreshingKey.current===key)return;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),15000);
+    refreshingKey.current=key;
+    setRefreshing(true);
+    try {
+      const me=await request('/api/sales/me',{headers:{Authorization:'Bearer '+key},signal:controller.signal,cache:'no-store'});
+      if(!me.name || !['manager','agent'].includes(me.role))throw Error('ابتدا نسخهٔ جدید سرور را منتشر کنید.');
+      const data=await request('/api/catalog',{cache:'no-store',signal:controller.signal});
+      if(!Array.isArray(data))throw Error('فهرست محصولات دریافت نشد');
+      if(!login && key!==savedAccess())return;
+      const snapshot=remember(key,me,data);
+      setProfile(snapshot); setCode(key);
+      if(!dirty.current || manual)setCatalog(data);
+      cachePictures(data,asset).catch(()=>{});
+      setError('');
+    }catch(e){
+      if(login)throw e;
+      if(key!==savedAccess())return;
+      if(e.status===401){
+        setError('دسترسی این کد لغو شده است. برای پیگیری سفارش‌های ذخیره‌شده با مدیر تماس بگیرید.');
+        setProfile(null);setHistory([]);forget();setCode('');setPage('home');setPending([]);lastPending.current=[];queuedId.current='';
+      }else if(manual)setError('به‌روزرسانی انجام نشد. آخرین فهرست ذخیره‌شده در دسترس است.');
+    }finally{
+      clearTimeout(timer);
+      if(refreshingKey.current===key){refreshingKey.current=null;setRefreshing(false)}
+    }
+  }
+
+  useEffect(()=>{
+    function resume(){
+      setOnline(navigator.onLine);
+      if(document.hidden||!code)return;
+      inspect(code).catch(e=>setError(e.message));
+      if(navigator.onLine){
+        refresh(code);sync(code);
+        if(page==='history')loadHistory(code);
+      }
+    }
+    function offline(){setOnline(false)}
+    resume();
+    window.addEventListener('online',resume);
+    window.addEventListener('offline',offline);
+    document.addEventListener('visibilitychange',resume);
+    const interval=setInterval(()=>{
+      if(code && !document.hidden && lastPending.current.length && navigator.onLine)sync(code);
+    },30000);
+    return ()=>{
+      clearInterval(interval);
+      window.removeEventListener('online',resume);
+      window.removeEventListener('offline',offline);
+      document.removeEventListener('visibilitychange',resume);
+    };
+  },[code,page]);
+  useEffect(()=>{
+    if(!device || !code)return;
+    const check=()=>inspect(code).catch(e=>setError(e.message));
+    window.addEventListener('sales-delivery',check);
+    return ()=>window.removeEventListener('sales-delivery',check);
+  },[code,page]);
+
+  async function open(next,key=code){
+    key=key.trim();
+    if(!key){setTarget(next);return}
+    setError('');
+    let stored=cached(key);
+    if(!stored?.me?.role){
+      setBusy(true);
+      try{await refresh(key,true,true);stored=cached(key)}
+      catch(e){setTarget(next);setError(networkError(e));return}
+      finally{setBusy(false)}
+    }
+    if(next==='new')setCatalog(stored.catalog);
+    setTarget('');setPage(next);
+  }
+  async function submit(payload,photos){
+    if(!cached(code))throw Error('دسترسی به حساب را بررسی کنید');
+    await saveOrder(code,payload,photos);
+    dirty.current=false;
+    queuedId.current=payload.request_id;
+    lastPending.current.push(payload.request_id);
+    setReceipt('روی گوشی ذخیره شد. پس از تأیید سایت از گوشی پاک می‌شود.');
+    setError('');setPage('history');
+    inspect(code).catch(e=>setError(e.message));
+    sync(code);
+  }
+
+  async function expense(payload){
+    if(!manager||!cached(code))throw Error('ورود مدیر لازم است');
+    await saveOrder(code,payload,[],'expense');
+    lastPending.current.push(payload.request_id);
+    inspect(code).catch(e=>setError(e.message));
+    sync(code);
+  }
 
   function back(){
     if (busy) return true;
@@ -58,26 +274,6 @@ export default function Sales({request, asset, date, statuses}) {
   });
   useEffect(()=>{window.scrollTo(0,0)},[page]);
 
-  async function open(next, key=code) {
-    if (!key.trim()) { setTarget(next); return; }
-    setBusy(true); setError('');
-    const headers={Authorization:'Bearer '+key.trim()};
-    try {
-      const me=await request('/api/sales/me',{headers});
-      if(!me.name) throw Error('نسخه فروش روی سایت فعال نیست');
-      setAgent(me.name); setCode(key.trim()); localStorage.setItem(storage,key.trim());
-      if(next==='new'){
-        const data=await request('/api/catalog',{cache:'no-store'});
-        if(!Array.isArray(data))throw Error('فهرست محصولات دریافت نشد');
-        setCatalog(data);
-      }
-      else setHistory(await request('/api/sales/orders',{headers,cache:'no-store'}));
-      setTarget(''); setPage(next);
-    } catch(e) {
-      if(e.status===401) {setTarget(next); setHistory([]); localStorage.removeItem(storage); setCode(''); setAgent('')}
-      setError(networkError(e));
-    } finally {setBusy(false)}
-  }
   const alert = error && <p className="sales-alert" role="alert">{error}</p>;
   return <div className={'sales-app '+(page==='home'?'sales-dark':'')} dir="rtl">
     {page==='home' ? <main className="sales-start">
@@ -88,30 +284,41 @@ export default function Sales({request, asset, date, statuses}) {
         <h1>{agent ? agent+'، خوش آمدید' : 'دفتر سفارش‌ها'}</h1>
         <button disabled={busy} className="sales-choice sales-gold" onClick={()=>open('new')}><span><ShoppingBag/></span>ثبت سفارش جدید<ArrowLeft/></button>
         <button disabled={busy} className="sales-choice" onClick={()=>open('history')}><span><History/></span>لیست سفارشات قبلی<ChevronLeft/></button>
+        {manager&&<button className="sales-choice" onClick={()=>open('accounts')}><span><Wallet/></span>حسابداری<ChevronLeft/></button>}
+        {!online&&<small>حالت آفلاین</small>}
+        {pending.length>0&&<small>{fa(pending.length)} سفارش روی گوشی در انتظار تأیید سایت</small>}
         {busy && <small>در حال اتصال به حک نگار…</small>}
         {!target && alert}
-        {code && !busy && <button className="sales-link" onClick={()=>{if(confirm('کد ورود از این گوشی پاک شود؟')){localStorage.removeItem(storage);setHistory([]);setAgent('');setCode('')}}}><LogOut size={15}/>خروج از حساب</button>}
+        {code && !busy && <button className="sales-link" onClick={()=>{if(confirm(queue.length?'موارد ذخیره‌شده با کد قبلی در صف می‌مانند. خارج شوید؟':'از این حساب خارج شوید؟'))logout()}}><LogOut size={15}/>خروج از حساب</button>}
       </div>
     </main> : <>
       <header className="sales-top"><button aria-label="بازگشت" onClick={back}><ArrowRight/></button>
-        <strong>{page==='new'?'ثبت سفارش جدید':'سفارش‌های قبلی'}</strong>
-        <button disabled={busy} aria-label="به‌روزرسانی" onClick={()=>open(page)}><RefreshCw size={19} className={busy?'sales-spin':''}/></button>
+        <strong>{page==='new'?'ثبت سفارش جدید':page==='accounts'?'حسابداری':'سفارش‌های قبلی'}</strong>
+        {page!=='accounts'?<button disabled={busy||refreshing||!online} aria-label="به‌روزرسانی" onClick={()=>{if(page==='history'){loadHistory(code);sync(code,true)}else if(!dirty.current||confirm('قیمت و موجودی مدل‌ها به‌روز شود؟'))refresh(code,true)}}><RefreshCw size={19} className={refreshing?'sales-spin':''}/></button>:<span/>}
       </header>
       <main className="sales-content">
         {!target && alert}
-        {page==='new' ? <OrderForm {...{catalog,asset,dirty,busy,setBusy}} submit={async body=>{
-          try {
-            const result=await request('/api/sales/orders',{method:'POST',headers:{Authorization:'Bearer '+code},body});
-            if(!result.order_number) throw Error('پاسخ ثبت سفارش دریافت نشد');
-            dirty.current=false;
-            setReceipt(result); setError(''); setPage('history');
-            await open('history');
-          } catch(e) {if(e.status===401){setTarget('new');setCode('');localStorage.removeItem(storage)} throw e}
-        }}/> : <>
-          {receipt && <div className="sales-receipt"><Check/>سفارش با موفقیت ثبت شد <b dir="ltr">{receipt.order_number}</b></div>}
-          {!history.length && !busy && !error && <p>هنوز سفارشی ثبت نکرده‌اید.</p>}
-          {history.map(o=><details className="sales-panel sales-record" key={o.id}><summary><div><b>{o.shop_name}</b><small>{date(o.created_at)}</small></div><div><em>{statuses[o.status]}</em><b>{price(o.total_price)}</b></div><ChevronDown size={16}/></summary>
+        {page==='accounts' ? (manager&&<Accounting app api={api} token={code} agentId={profile.me.id} {...{device,online,queue,request,revision}} enqueue={expense} retry={()=>sync(code,true)}/>) : page==='new' ? <>
+          <small className="sales-freshness">{online?'آخرین دریافت مدل‌ها':'آفلاین · آخرین دریافت مدل‌ها'} {profile && date(profile.at)}</small>
+          <OrderForm {...{catalog,asset,dirty,busy,setBusy,submit}}/>
+        </> : <>
+          {receipt && <div className="sales-receipt" role="status"><Check/>{receipt}</div>}
+          {!online && <small>آفلاین هستید. دریافت سوابق و گزارش به اینترنت نیاز دارد.</small>}
+          {pending.length>0&&<div className="sales-row"><h2>روی گوشی · {fa(pending.length)}</h2>
+            <button disabled={!online} onClick={()=>sync(code,true)}><RefreshCw size={17}/>تلاش دوباره</button></div>}
+          {pending.map(({payload:p,created,error:problem,photoCount})=>
+            <details className="sales-panel sales-record sales-local" key={p.request_id}>
+              <summary><div><b>{p.customer}</b><small>{date(created)}</small></div><em>{problem?'نیاز به بررسی':'در انتظار تأیید سایت'}</em><ChevronDown size={16}/></summary>
+              {problem&&<p className="sales-alert">{problem}</p>}
+              {p.items.map((i,n)=><p key={n}>{i.name} {i.color} · {fa(i.quantity)} {i.unit==='piece'?'عدد':'بستهٔ '+fa(i.units_per_pack)+' عددی'}</p>)}
+              <p>{p.engraving} {p.notes} {photoCount>0&&fa(photoCount)+' عکس'}</p>
+            </details>)}
+          <Report {...{code,api,online,manager}} pending={pending.length}/>
+          {history.length>0&&<h2>{manager?'همهٔ سفارش‌ها':'سفارش‌های من در سایت'}</h2>}
+          {!pending.length&&!history.length&&online&&!busy&&!error&&!receipt&&<p>سفارشی برای نمایش وجود ندارد.</p>}
+          {history.map(o=><details className="sales-panel sales-record" key={o.id}><summary><div><b>{o.shop_name||o.mobile}</b><small>{date(o.created_at)}</small></div><div><em>{statuses[o.status]}</em><b>{price(o.total_price)}</b></div><ChevronDown size={16}/></summary>
             <small dir="ltr">{o.order_number}</small>
+            {manager&&<p>{[o.agent||'سایت',o.mobile,o.city,o.shop_phone,o.instagram,o.address].filter(Boolean).join(' · ')}</p>}
             {o.items.map(i=><p key={i.id}>{i.product_name} {i.color} · {i.pieces ? fa(i.pieces)+' عدد' : fa(i.packs)+' بسته '+fa(i.units_per_pack)+' عددی'} · {price(i.line_total)}</p>)}
             {o.engraving && <p>حکاکی‌ ـ {o.engraving}</p>}{o.photo_count>0 && <p>{fa(o.photo_count)} عکس حکاکی</p>}{o.notes && <p>{o.notes}</p>}
           </details>)}
@@ -138,6 +345,7 @@ function OrderForm({catalog,asset,submit,dirty,busy,setBusy}) {
   const [error,setError]=useState('');
   const [processing,setProcessing]=useState(false);
   const [id]=useState(requestId);
+  const submitting=useRef(false);
   const urls=useRef(new Set());
   useEffect(()=>()=>urls.current.forEach(url=>URL.revokeObjectURL(url)),[]);
   function change(key, patch){
@@ -180,11 +388,10 @@ function OrderForm({catalog,asset,submit,dirty,busy,setBusy}) {
     if(Object.keys(entries).some(k=>Number(entries[k].quantity)>0&&!rows.some(r=>String(r.p.id)===k)))return setError('یکی از مدل‌ها دیگر فعال نیست. سفارش را دوباره ایجاد کنید.');
     const invalid=selected.find(r=>r.stock<r.count);
     if(invalid)return setError('موجودی '+invalid.line.name+' کافی نیست');
-    const body=new FormData();
-    body.append('payload',JSON.stringify({request_id:id,customer,items:selected.map(r=>r.line),engraving,notes}));
-    photos.forEach(photo=>body.append('photos',photo.blob,'engraving.jpg'));
-    setBusy(true);setError('');
-    try {await submit(body)} catch(e){setError(networkError(e))} finally{setBusy(false)}
+    const payload={request_id:id,customer,items:selected.map(r=>r.line),engraving,notes};
+    if(busy || submitting.current)return;
+    submitting.current=true;setBusy(true);setError('');
+    try {await submit(payload,photos.map(p=>p.blob))} catch(e){submitting.current=false;setError(networkError(e))} finally{setBusy(false)}
   }
 
   function product({p,e,count,sum,stock,line}){
@@ -198,7 +405,7 @@ function OrderForm({catalog,asset,submit,dirty,busy,setBusy}) {
         <input placeholder="قیمت هر عدد به تومان" inputMode="numeric" maxLength={10} value={e.price||''} onChange={ev=>update({price:asDigits(ev.target.value)})}/>
         {line.unit==='pack' && <input placeholder="تعداد در هر بسته" inputMode="numeric" maxLength={5} value={e.size||''} onChange={ev=>update({size:asDigits(ev.target.value)})}/>}
       </> : <div className="sales-info">
-        <img loading="lazy" src={asset(p.images[0])||'/jewelry-box.png'} alt=""/>
+        <Picture url={asset(p.images[0])}/>
         <div><b>{p.name}</b><small>{p.dimensions} · {stock ? fa(stock)+' عدد موجود':'ناموجود'}</small>
         <span>هر عدد <strong>{price(p.unit_price)}</strong></span></div>
       </div>}

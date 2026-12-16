@@ -5,7 +5,7 @@
 .sales-tools h3{margin:0;color:#332419}
 .sales-tools p{font-size:14px;color:#71604d;line-height:1.9}
 .sales-actions{margin:10px 0}
-.sales-actions label{display:grid;gap:5px;font-size:13px;flex:1}
+.sales-actions label,.sales-actions .report-date{display:grid;gap:5px;font-size:13px;flex:1}
 .sales-actions input{min-width:0;width:100%;border-radius:11px;padding:11px;border:1px solid #dccfbf;background:#fffcf8}
 .sales-tools form input{flex:1}
 .sales-secret{padding:12px;background:#fff2d6;overflow-wrap:anywhere;border-radius:14px}

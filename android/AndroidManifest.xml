@@ -1,6 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ir.jaabehaknegar.sales" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ir.jaabehaknegar.sales" android:versionCode="2" android:versionName="2.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application android:label="فروش حک نگار" android:allowBackup="false" android:usesCleartextTraffic="false"
         android:icon="@drawable/logo" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".SalesActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
@@ -9,6 +11,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service android:name=".OrderSync" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <provider android:name=".CaptureProvider" android:authorities="ir.jaabehaknegar.sales.capture" android:exported="false" android:grantUriPermissions="true"/>
     </application>
 </manifest>

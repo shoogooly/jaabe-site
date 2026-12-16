@@ -12,9 +12,11 @@ from pydantic import BaseModel, Field, ValidationError
 from PIL import Image, ImageOps
 
 if __package__:
-    from .order_pdf import order_pdf, TEHRAN
+    from . import accounting
+    from .order_pdf import report_response, order_pdf, TEHRAN
 else:
-    from order_pdf import order_pdf, TEHRAN
+    import accounting
+    from order_pdf import report_response, order_pdf, TEHRAN
 
 
 def migrate(conn):
@@ -31,6 +33,7 @@ def migrate(conn):
         CREATE INDEX IF NOT EXISTS order_lines_by_order ON order_items(order_id);
     """)
     for table, field, definition in [
+        ("sales_agents", "role", "TEXT NOT NULL DEFAULT 'agent'"),
         ("products", "loose_units", "INTEGER NOT NULL DEFAULT 0 CHECK(loose_units>=0)"),
         ("order_items", "pieces", "INTEGER NOT NULL DEFAULT 0"),
         ("order_items", "color", "TEXT NOT NULL DEFAULT ''"),
@@ -40,6 +43,7 @@ def migrate(conn):
 
 
 class Agent(BaseModel):
+    role: Literal["agent","manager"] = "agent"
     name: str = Field(min_length=1, max_length=80)
 
 
@@ -121,11 +125,18 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
 
     def authenticated_agent(authorization: str = Header(default="")):
         with db() as conn:
-            agent = conn.execute("SELECT id,name FROM sales_agents WHERE digest=? AND active=1",
+            agent = conn.execute("SELECT id,name,role FROM sales_agents WHERE digest=? AND active=1",
                                  (digest(authorization.removeprefix("Bearer ")),)).fetchone()
             if not agent:
                 raise HTTPException(401, "کد بازاریاب معتبر نیست یا دسترسی لغو شده است")
             return dict(agent)
+
+    def manager(agent=Depends(authenticated_agent)):
+        if agent["role"]!="manager":
+            raise HTTPException(403,"حسابداری فقط برای مدیر فعال است")
+        return agent
+
+    accounting.register(app,db,owner,manager)
 
     @app.get("/api/admin/sales.apk", dependencies=[Depends(admin)])
     def apk():
@@ -135,7 +146,7 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
     @app.get("/api/admin/agents", dependencies=[Depends(owner)])
     def agents():
         with db() as conn:
-            return [dict(a) for a in conn.execute("SELECT id,name FROM sales_agents WHERE active=1 ORDER BY id DESC")]
+            return [dict(a) for a in conn.execute("SELECT id,name,role FROM sales_agents WHERE active=1 ORDER BY id DESC")]
 
     @app.post("/api/admin/agents", dependencies=[Depends(owner)])
     def add_agent(payload: Agent):
@@ -143,7 +154,7 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
             raise HTTPException(400, "نام بازاریاب لازم است")
         code = secrets.token_hex(12)
         with db() as conn:
-            conn.execute("INSERT INTO sales_agents(name,digest) VALUES (?,?)", (payload.name.strip(), digest(code)))
+            conn.execute("INSERT INTO sales_agents(name,digest,role) VALUES (?,?,?)", (payload.name.strip(), digest(code),payload.role))
         return {"code": code}
 
     @app.delete("/api/admin/agents/{agent_id}", dependencies=[Depends(owner)])
@@ -157,8 +168,13 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
         return agent
 
     @app.get("/api/sales/orders")
-    def history(agent=Depends(authenticated_agent)):
+    def history(response: Response,agent=Depends(authenticated_agent)):
+        response.headers["Cache-Control"]="private, no-store"
         with db() as conn:
+            if agent["role"]=="manager":
+                return [order_data(conn,row) for row in conn.execute("""SELECT id,order_number,shop_name,
+                    mobile,city,address,instagram,shop_phone,status,created_at,notes,payment_method,payment_status,
+                    total_price,estimated_ready_date FROM orders ORDER BY id DESC""")]
             return [order_data(conn, row) for row in conn.execute("""SELECT o.id,o.order_number,o.shop_name,
                 o.status,o.created_at,o.notes,o.payment_method,o.total_price,o.estimated_ready_date
                 FROM orders o JOIN sales_orders s ON s.order_id=o.id
@@ -180,7 +196,7 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
               JOIN sales_orders s ON s.order_id=o.id WHERE s.agent_id=? AND s.request_id=?""",
               (agent["id"], sale.request_id)).fetchone()
             if existing:
-                return dict(existing)
+                return {**dict(existing), "request_id": sale.request_id}
             lines = [reserve(conn, line) for line in sale.items]
             total = sum(line[6] for line in lines)
             if total > 9007199254740991:
@@ -196,7 +212,7 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
               [(oid, *line) for line in lines])
             conn.executemany("INSERT INTO engraving_photos VALUES (?,?,?)",
                              [(oid, pos, image) for pos, image in enumerate(images)])
-            return {"order_number": number, "total_price": total}
+            return {"order_number": number, "total_price": total, "request_id": sale.request_id}
 
     @app.get("/api/admin/orders/{oid}/engraving/{position}", dependencies=[Depends(admin)])
     def photo(oid: int, position: int):
@@ -207,7 +223,7 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
                 raise HTTPException(404, "عکس پیدا نشد")
             return Response(image[0], media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
-    def render(query, args, period=None):
+    def render(query, args, period=None,encoded=False):
         cleanup()
         with db() as conn:
             rows = [order_data(conn, row) for row in conn.execute(query, args)]
@@ -221,17 +237,32 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
                 if logo and logo.is_file() and logo.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
                     yield logo
             content = order_pdf(rows, settings(), attachments, period)
-        return Response(content, media_type="application/pdf", headers={"Cache-Control": "private, no-store"})
+        headers = {"Cache-Control": "private, no-store"}
+        if period:
+            return report_response(content,"orders",encoded)
+        return Response(content, media_type="application/pdf", headers=headers)
 
     @app.get("/api/admin/orders/{oid}/invoice.pdf", dependencies=[Depends(admin)])
     def invoice(oid: int):
         return render("SELECT * FROM orders WHERE id=?", (oid,))
 
-    @app.get("/api/admin/report.pdf", dependencies=[Depends(admin)])
-    def report(start: date, end: date):
-        if start > end or end == date.max or start == date.min:
-            raise HTTPException(400, "بازهٔ تاریخ را بررسی کنید")
+    def range_report(start, end, agent_id=None,encoded=False):
+        accounting.validate(start,end)
         def midnight(day):
             return datetime.combine(day, time.min, tzinfo=TEHRAN).astimezone(timezone.utc).isoformat()
-        return render("SELECT * FROM orders WHERE created_at>=? AND created_at<? ORDER BY created_at,id",
-                      (midnight(start), midnight(end + timedelta(days=1))), (start, end))
+        args = [midnight(start), midnight(end + timedelta(days=1))]
+        query = "SELECT * FROM orders WHERE created_at>=? AND created_at<?"
+        if agent_id is not None:
+            query += " AND id IN (SELECT order_id FROM sales_orders WHERE agent_id=?)"
+            args.append(agent_id)
+        return render(query+" ORDER BY created_at,id", args, (start,end),encoded)
+
+    @app.get("/api/sales/order-sheet")
+    @app.get("/api/sales/report.pdf")
+    def mobile_report(start: date, end: date, encoded: bool=False, agent=Depends(authenticated_agent)):
+        return range_report(start,end,None if agent["role"]=="manager" else agent["id"],encoded)
+
+    @app.get("/api/admin/order-sheet", dependencies=[Depends(admin)])
+    @app.get("/api/admin/report.pdf", dependencies=[Depends(admin)])
+    def report(start: date, end: date,encoded: bool=False):
+        return range_report(start,end,encoded=encoded)

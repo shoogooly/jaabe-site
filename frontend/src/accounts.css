@@ -1,0 +1,28 @@
+.accounts{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;max-width:1060px;color:#39271c;line-height:1.75;overflow-wrap:anywhere;min-width:0}
+.accounts button,.accounts h2,.accounts h3,.acc-head,.acc-tabs,.acc-line{display:flex;align-items:center;gap:8px;margin:0}
+.accounts .acc-head h2{margin:0;font-size:21px}
+.accounts p,.accounts small{margin:0;color:#7a624b;font-size:13px}
+.accounts button,.sales-tools select{background:#fffaf3;border:1px solid #dfcfb9;border-radius:12px;padding:10px 14px;color:#583b24;justify-content:center;min-height:44px;font-weight:600}
+.accounts button:disabled{opacity:.55}
+.accounts .acc-action,.accounts button[aria-pressed=true]{background:#432a1f;color:#ffdead;border-color:#785639}
+.acc-dates,.acc-form,.acc-metrics,.acc-queue{display:grid;gap:12px;align-items:end;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:18px;border:1px solid #e1d5ca;background:#fff;padding:18px}
+.acc-form,.acc-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.acc-queue{grid-template-columns:1fr}
+.acc-metrics{border:0;background:transparent;padding:0;align-items:stretch}
+.acc-metrics>div{display:grid;gap:6px;border-radius:15px;background:#fffcf6;border:1px solid #e7d8c6;padding:14px}
+.acc-metrics>div:first-child,.acc-metrics>div:nth-child(3){background:#e8f3ea;color:#285935}
+.acc-metrics>div.loss{background:#fff0eb}
+.accounts .loss{color:#a03922}
+.acc-metrics b{font-size:clamp(16px,1.9vw,22px)}
+.acc-form h3{grid-column:1/-1}
+.accounts label,.accounts .acc-date,.accounts .rmdp-container{min-width:0;width:100%;display:grid;font-size:14px;gap:6px}
+.accounts .rmdp-input,.accounts input{height:45px;padding:8px;width:100%;min-width:0;border:1px solid #e4d7c8;border-radius:10px;background:#fffcf8;font:inherit}
+.acc-head,.acc-line{justify-content:space-between}
+.acc-line{background:#fff;border-radius:13px;border:1px solid #ece1d5;padding:12px 16px}
+.acc-line small,.acc-line bdi{display:block}
+.acc-line>div:last-child{text-align:left;flex-shrink:0}
+.acc-tabs button{flex:1}
+@media(max-width:1150px){.acc-form,.acc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.sales-app .acc-form,.sales-app .acc-dates,.sales-app .acc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sales-app .acc-dates button{grid-column:1/-1}
+@media(max-width:680px){.accounts{font-size:13px}.accounts .acc-dates{grid-template-columns:repeat(2,minmax(0,1fr))}.acc-dates button,.acc-form label:first-of-type,.acc-form button{grid-column:1/-1}.acc-form,.acc-dates,.acc-metrics>div,.acc-line{padding:11px}.acc-metrics,.acc-form,.acc-dates{gap:8px}.accounts small{font-size:12px}.accounts button{padding:8px}}

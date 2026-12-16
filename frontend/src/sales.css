@@ -90,3 +90,17 @@
 @keyframes sales-mote{0%,100%{opacity:0;transform:translateY(9px)}45%{opacity:.96}90%{opacity:0;transform:translateY(-27px)}}
 @media(max-width:355px){.sales-app .sales-choice{font-size:15px;gap:10px}.sales-panel{padding:12px}.sales-step button{min-width:30px;padding:4px}.sales-form footer button{padding:12px}.sales-form footer strong{font-size:14px}}
 @media(prefers-reduced-motion:reduce){.sales-app *,.sales-app *:after{animation:none!important;transition:none!important}}
+
+.sales-freshness{margin:0 4px 12px}
+.sales-app .sales-report{margin:14px 0}
+.sales-report summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;color:#704321}
+.sales-report summary::after{content:'＋';margin-right:auto}
+.sales-report[open] summary::after{content:'−'}
+.sales-report .sales-date,.sales-report .rmdp-container{min-width:0;width:100%}
+.sales-report .sales-gold{width:100%;margin-top:12px}
+.sales-report .sales-row{margin-top:12px}
+.sales-report small{margin-top:8px}
+.sales-app .sales-local{border-color:#d29c5c;background:#fffbef}
+.sales-record summary>div{min-width:0}
+.sales-local em{font-size:12px}
+.sales-app .sales-report .rmdp-container input{height:44px;text-align:center;padding:5px}

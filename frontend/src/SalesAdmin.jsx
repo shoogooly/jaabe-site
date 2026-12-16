@@ -5,22 +5,29 @@ import persian from 'react-date-object/calendars/persian';
 import locale from 'react-date-object/locales/persian_fa';
 import './sales-admin.css';
 
-const DatePicker=DatePickerPackage?.default || DatePickerPackage;
-function dateString(date){
+export const DatePicker=DatePickerPackage?.default || DatePickerPackage;
+export function dateString(date){
   const day=date.toDate();
   return [day.getFullYear(),day.getMonth()+1,day.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
 }
 
-async function download(api,token,path,filename,print=false){
+export async function download(api,token,path,filename,print=false,scope='admin'){
   const win=print ? window.open('','_blank') : null;
   try{
-    const response=await fetch(api+'/api/admin/'+path,{headers:{Authorization:'Bearer '+token}});
+    const report=path.startsWith('order-sheet?')||path.startsWith('accounting/statement?');
+    const response=await fetch(api+'/api/'+scope+'/'+path+(report?'&encoded=true':''),{headers:{Authorization:'Bearer '+token}});
     if(!response.ok){
       const error=await response.json().catch(()=>({}));
       throw Error(typeof error.detail==='string'?error.detail:'دانلود انجام نشد');
     }
-    const blob=await response.blob();
-    if(blob.type.startsWith('text/html')) throw Error('نسخهٔ سرور را به‌روز کنید');
+    let blob;
+    if(report && response.headers.get('content-type')?.includes('application/json')){
+      const data=await response.json();
+      const bytes=atob(data.pdf);
+      if(!bytes.startsWith('%PDF-'))throw Error('فایل گزارش معتبر نیست');
+      blob=new Blob([Uint8Array.from(bytes,ch=>ch.charCodeAt(0))],{type:'application/pdf'});
+    }else blob=await response.blob();
+    if(!blob.size || blob.type.startsWith('text/html')) throw Error('نسخهٔ سرور را به‌روز کنید');
     const url=URL.createObjectURL(blob);
     if(win){
       win.opener=null;
@@ -58,6 +65,7 @@ export function OrderFiles({order,token,api}){
 export function SalesAdmin({api,request,token,owner}){
   const [start,setStart]=useState(null);
   const [end,setEnd]=useState(null);
+  const [role,setRole]=useState('agent');
   const [agents,setAgents]=useState([]);
   const [name,setName]=useState('');
   const [code,setCode]=useState('');
@@ -74,11 +82,11 @@ export function SalesAdmin({api,request,token,owner}){
   function report(){
     if(!start||!end||dateString(start)>dateString(end))throw Error('تاریخ شروع و پایان را به ترتیب وارد کنید');
     const query='start='+dateString(start)+'&end='+dateString(end);
-    return download(api,token,'report.pdf?'+query,'orders-'+dateString(start)+'-'+dateString(end)+'.pdf');
+    return download(api,token,'order-sheet?'+query,'orders-'+dateString(start)+'-'+dateString(end)+'.pdf');
   }
   async function add(){
-    const result=await request('/api/admin/agents',{method:'POST',headers,body:JSON.stringify({name})});
-    setCode(result.code);setName('');await load();
+    const result=await request('/api/admin/agents',{method:'POST',headers,body:JSON.stringify({name,role})});
+    setCode(result.code);setName('');setRole('agent');await load();
   }
   async function revoke(agent){
     if(!confirm('دسترسی '+agent.name+' لغو شود؟ سفارش‌های قبلی محفوظ می‌مانند.'))return;
@@ -89,21 +97,21 @@ export function SalesAdmin({api,request,token,owner}){
     <div className="admin-title"><h2>اپ بازاریاب و گزارش‌ها</h2></div>
     <div className="sales-tools">
       <section><h3><FileText/>دانلود سفارش‌ها</h3>
-        <p>تمام سفارش‌های سایت و بازاریاب از ابتدای روز شروع تا پایان روز آخر به وقت ایران</p>
+        <p>جدول بدون قیمت همهٔ سفارش‌ها از ابتدای روز شروع تا پایان روز آخر به وقت ایران</p>
         <div className="sales-actions">{[[start,setStart,'تاریخ شروع'],[end,setEnd,'تاریخ پایان']].map(([value,onChange,label])=>
-          <label key={label}>{label}<DatePicker {...{value,onChange,calendar:persian,locale}} editable={false} format="YYYY/MM/DD" calendarPosition="bottom-right" inputClass="persian-date-input" placeholder="انتخاب تاریخ شمسی"/></label>)}</div>
+          <div className="report-date" key={label}>{label}<DatePicker {...{value,onChange,calendar:persian,locale}} editable={false} format="YYYY/MM/DD" calendarPosition="bottom-right" inputClass="persian-date-input" placeholder="انتخاب تاریخ شمسی"/></div>)}</div>
         <button className="primary" disabled={busy||!start||!end} onClick={()=>run(report)}><Download size={18}/>دانلود جدول PDF</button>
       </section>
       <section><h3><Smartphone/>همراه فروش حک نگار</h3>
-        <p>نسخهٔ آنلاین برای اندروید ۸ به بالا. برای ورود، کد اختصاصی را از مدیر اصلی بگیرید.</p>
+        <p>نسخهٔ ۲ برای اندروید ۸ به بالا. بعد از اولین ورود و دریافت مدل‌ها می‌توانید آفلاین سفارش ثبت کنید.</p>
         <button className="primary" disabled={busy} onClick={()=>run(()=>download(api,token,'sales.apk','haknegar-sales.apk'))}><Download size={18}/>دانلود برنامه اندروید</button>
       </section>
-      {owner && <section><h3><KeyRound/>دسترسی بازاریاب‌ها</h3>
-        <p>برای هر بازاریاب یک کد بسازید. با این کد فقط ثبت سفارش و مشاهدهٔ سفارش‌های همان بازاریاب ممکن است.</p>
-        <form className="sales-actions" onSubmit={e=>{e.preventDefault();run(add)}}><input placeholder="نام بازاریاب" maxLength={80} required value={name} onChange={e=>setName(e.target.value)}/><button className="primary" disabled={busy||!name.trim()}>ساخت کد</button></form>
-        {code && <div className="sales-secret"><p>کد فقط همین بار نمایش داده می‌شود. آن را خصوصی برای بازاریاب بفرستید.</p>
+      {owner && <section><h3><KeyRound/>فعال‌سازی اپ و مدیریت دسترسی</h3>
+        <p>بازاریاب فقط سفارش‌ها و گزارش خودش را می‌بیند. مدیر به سوابق همهٔ سفارش‌ها، گزارش کلی و حسابداری دسترسی دارد.</p>
+        <form className="sales-actions" onSubmit={e=>{e.preventDefault();run(add)}}><select aria-label="نقش در اپ" value={role} onChange={e=>setRole(e.target.value)}><option value="agent">بازاریاب</option><option value="manager">مدیر</option></select><input placeholder="نام کاربر" maxLength={80} required value={name} onChange={e=>setName(e.target.value)}/><button className="primary" disabled={busy||!name.trim()}>ساخت کد</button></form>
+        {code && <div className="sales-secret"><p>کد فقط همین بار نمایش داده می‌شود. آن را فقط به صاحب حساب بدهید.</p>
           <code dir="ltr">{code}</code> <button className="text-button" onClick={()=>run(async()=>{await navigator.clipboard.writeText(code);setMessage('کد کپی شد')})}><Copy size={15}/>کپی کد</button> {message}</div>}
-        {agents.map(a=><div key={a.id} className="sales-agent"><b>{a.name}</b><button className="text-button" disabled={busy} onClick={()=>run(()=>revoke(a))}>لغو دسترسی</button></div>)}
+        {agents.map(a=><div key={a.id} className="sales-agent"><b>{a.name} · {a.role==='manager'?'مدیر':'بازاریاب'}</b><button className="text-button" disabled={busy} onClick={()=>run(()=>revoke(a))}>لغو دسترسی</button></div>)}
       </section>}
     </div>
     {busy && <p>در حال انجام…</p>}{error && <p role="alert" className="error">{error}</p>}

@@ -1,5 +1,7 @@
 """Right-to-left A4 order reports and printable invoices."""
 import re
+import base64
+from fastapi.responses import JSONResponse, Response
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from io import BytesIO
@@ -102,6 +104,118 @@ def order_pdf(orders, settings, attachments, period=None):
                 line += word
             yield line.rstrip()
 
+    def production_table():
+        """One grid with merged order fields, and one aligned row per product."""
+        nonlocal y
+        headings = ("طلافروشی و تماس", "نام کالا", "رنگ", "تعداد", "کل عدد", "حکاکی و توضیحات", "مشخصات سفارش")
+        widths = [span * pct / 100 for pct in (17, 20, 9, 10, 7, 21, 16)]
+        size, leading, padding = 9, 13, 4
+        bottom, start = height - 33, 74
+        positions = [width-margin]
+        for w in widths:
+            positions.append(positions[-1]-w)
+
+        def header():
+            nonlocal y
+            if y:
+                doc.showPage()
+            label(width-margin, 34, title + "   |   " + settings["production_name"][:24], 14)
+            label(margin, 34, subtitle, 10, BROWN, "left")
+            band(46, 26, BROWN)
+            band(72, 2, GOLD)
+            for j, text in enumerate(headings):
+                label(positions[j]-widths[j]/2, 63, text, 10, "#FFFFFF", "center")
+            label(margin, height-14, "صفحه " + number(doc.getPageNumber()), 9, BROWN, "left")
+            label(width-margin, height-14, "فایل‌های حکاکی در جزئیات سفارش در دسترس‌اند", 8)
+            y = start
+
+        def lines(index, parts):
+            return [line for text in parts if text for line in wrap(text, widths[index]-10, size)]
+
+        def draw(index, text, offset=0):
+            centered = index in (2, 3, 4)
+            x = positions[index] - (widths[index]/2 if centered else 5)
+            for n, value in enumerate(text):
+                label(x, y+padding+size+(offset+n)*leading, value, size, BROWN,
+                      "center" if centered else "right")
+
+        header()
+        for seq, order in enumerate(orders):
+            local = datetime.fromisoformat(order["created_at"]).astimezone(TEHRAN)
+            shop = lines(0, [order["shop_name"] or "بدون نام", order["mobile"], order["city"]])
+            pictures = order.get("photo_count", 0)
+            engraving = lines(5, [
+                order.get("engraving"), order.get("shop_phone"), order.get("instagram"),
+                order.get("address"), order.get("notes"),
+                number(pictures)+" عکس حکاکی" if pictures else "",
+                "فایل لوگو" if order.get("logo_url") else "",
+                "فایل حذف شده" if order.get("logo_deleted_at") else "",
+            ]) or ["—"]
+            info = lines(6, [
+                order["order_number"], jalali(local.date()) + local.strftime("   %H:%M"),
+                STATUS.get(order["status"], order["status"]) + "  ·  " + (order.get("agent") or "سایت"),
+                "آماده‌سازی   "+order["estimated_ready_date"] if order.get("estimated_ready_date") else "",
+            ])
+            products = []
+            for item in order["items"]:
+                packs, size_in_pack = item["packs"], item["units_per_pack"]
+                qty = (number(packs)+" بسته "+number(size_in_pack)+" عددی" if packs
+                       else number(item["pieces"])+" عدد")
+                fields = [item["product_name"], item["color"] or "—", qty,
+                          number(packs*size_in_pack + item["pieces"])]
+                cells = [lines(i, [value]) for i, value in enumerate(fields, 1)]
+                products.append((max(map(len, cells)), cells))
+            # Only split an order if it cannot fit on a fresh page.
+            required = max(len(shop), len(info), len(engraving), sum(p[0] for p in products))
+            if y > start and y+min(bottom-start, required*leading+2*padding) > bottom:
+                header()
+            first = True
+            while products or engraving or info or shop:
+                available = int((bottom-y-2*padding)//leading)
+                if available < 3 or (products and products[0][0] > available and y > start):
+                    header()
+                    available = int((bottom-y-2*padding)//leading)
+                current, used = [], 0
+                while products and used+products[0][0] <= available:
+                    length, cells = products.pop(0)
+                    current.append((used, cells))
+                    used += length
+                if products and not current:
+                    # Even a single unusually long item must make progress.
+                    length, cells = products[0]
+                    current.append((0, [c[:available] for c in cells]))
+                    products[0] = (length-available, [c[available:] for c in cells])
+                    used = available
+                identity = [] if first else ["ادامه", order["order_number"]]
+                block = max(used, min(available, max(len(shop)+len(identity),len(info),len(engraving))))
+                h = block*leading+2*padding
+                band(y, h, PAPER if seq%2 else "#FFFFFF")
+                doc.setStrokeColor("#DCCDBB")
+                doc.setLineWidth(.45)
+                for x in positions:
+                    doc.line(x, height-y, x, height-y-h)
+                for offset, cells in current:
+                    if offset:
+                        sep = height-y-padding-offset*leading+1
+                        doc.line(positions[1], sep, positions[5], sep)
+                    for i, cell in enumerate(cells, 1):
+                        draw(i, cell, offset)
+                draw(0, identity + shop[:block-len(identity)])
+                draw(5, engraving[:block])
+                draw(6, info[:block])
+                shop, engraving, info = shop[block-len(identity):], engraving[block:], info[block:]
+                y += h
+                doc.setStrokeColor("#BAA387")
+                doc.line(margin, height-y, width-margin, height-y)
+                first = False
+                if products or engraving or info or shop:
+                    header()
+
+    if period:
+        production_table()
+        doc.save()
+        return out.getvalue()
+
     def paragraph(value):
         nonlocal y
         for line in wrap(value, span - 16):
@@ -114,7 +228,7 @@ def order_pdf(orders, settings, attachments, period=None):
 
     def row(cells, fill, header=False):
         nonlocal y
-        size = 9 if not period else 10
+        size = 9
         lines = [list(wrap(c, w-8, size)) for c, w in zip(cells, widths)]
         h = max(map(len, lines)) * 15 + 10
         if y+h > height-46:
@@ -201,7 +315,7 @@ def order_pdf(orders, settings, attachments, period=None):
                         raise ValueError()
                     im.thumbnail((1300, 1300))
                     img = ImageOps.exif_transpose(im).convert("RGB")
-                scale = min(span/img.width, (190 if period else 300)/img.height, 1)
+                scale = min(span/img.width, 300/img.height, 1)
                 w, h = img.width*scale, img.height*scale
                 ensure(h+39)
                 paragraph("تصویر سفارش   " + number(idx+1))
@@ -213,12 +327,12 @@ def order_pdf(orders, settings, attachments, period=None):
             except (OSError, ValueError, Image.DecompressionBombError):
                 paragraph("تصویر قابل نمایش نیست. فایل اصلی را از پنل دریافت کنید.")
         y += 16
-    if period:
-        code = ""
-        ensure(35)
-        band(y, 32, BROWN)
-        label(width-margin-10, y+21, "جمع سفارش‌های بازه بدون موارد لغو شده", 11, PAPER)
-        label(margin+10, y+21, number(sum(o["total_price"] for o in orders if o["status"]!="cancelled"))+" تومان",
-              12, GOLD, "left")
     doc.save()
     return out.getvalue()
+
+def report_response(content, filename, encoded=False):
+    headers = {"Cache-Control": "private, no-store"}
+    if encoded:
+        return JSONResponse({"pdf": base64.b64encode(content).decode("ascii")},headers=headers)
+    headers["Content-Disposition"] = f"attachment; filename={filename}.pdf"
+    return Response(content,media_type="application/pdf",headers=headers)

@@ -11,11 +11,11 @@ function Invoke-AndroidTool($tool, [string[]]$arguments) {
     & $tool @arguments
     if ($LASTEXITCODE -ne 0) { throw "$tool failed" }
 }
-Invoke-AndroidTool javac @('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',$platform,'-d',"$classes",'SalesActivity.java','CaptureProvider.java')
+Invoke-AndroidTool javac @('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',$platform,'-d',"$classes",'SalesActivity.java','CaptureProvider.java','OrderSync.java')
 Invoke-AndroidTool jar @('cf',"$build/classes.jar",'-C',"$classes",'.')
 Invoke-AndroidTool "$tools/d8.bat" @('--lib',$platform,'--min-api','26','--output',"$build","$build/classes.jar")
 Invoke-AndroidTool "$tools/aapt2.exe" @('compile','--dir','res','-o',"$build/resources.zip")
-Invoke-AndroidTool "$tools/aapt2.exe" @('link','-I',$platform,'--manifest','AndroidManifest.xml','-o',"$build/base.apk","$build/resources.zip")
+Invoke-AndroidTool "$tools/aapt2.exe" @('link','-A','../frontend/dist','-I',$platform,'--manifest','AndroidManifest.xml','-o',"$build/base.apk","$build/resources.zip")
 Invoke-AndroidTool jar @('uf',"$build/base.apk",'-C',"$build",'classes.dex')
 Invoke-AndroidTool "$tools/zipalign.exe" @('4',"$build/base.apk","$build/aligned.apk")
 try {
