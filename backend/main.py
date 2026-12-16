@@ -1778,9 +1778,13 @@ def update_order(order_id: int, payload: OrderUpdateInput):
             raise HTTPException(404, "سفارش پیدا نشد")
         conn.execute(f"UPDATE orders SET {', '.join(updates)} WHERE id=?", values)
         updated = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    notify_order_update(updated)
+    return {"ok": True}
+
+
+def notify_order_update(updated):
     if updated["bale_chat_id"]:
         notify_bale_order(updated["bale_chat_id"], "🔔 سفارش شما به‌روزرسانی شد.\n" + format_tracking(dict(updated)))
-    return {"ok": True}
 
 
 if __package__:
@@ -1788,7 +1792,7 @@ if __package__:
 else:
     import sales
 
-sales.register(app, db, require_admin, require_owner, site_settings, customer_logo_file_path, cleanup_expired_customer_logos)
+sales.register(app, db, require_admin, require_owner, site_settings, customer_logo_file_path, cleanup_expired_customer_logos, notify_order_update)
 
 
 # The production deployment serves the compiled React application from the

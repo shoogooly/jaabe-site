@@ -1,3 +1,4 @@
+import InvoiceEditor from './InvoiceEditor';
 import { useState, useEffect, useRef } from 'react';
 import { ArrowRight, ArrowLeft, Camera, Check, ChevronLeft, ChevronDown, History, ImagePlus,
   LogOut, Minus, Plus, Search, ShoppingBag, Trash2, UserRound, PackagePlus, RefreshCw, PenLine } from 'lucide-react';
@@ -102,6 +103,7 @@ export default function Sales({request, asset, date, statuses,api}) {
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [receipt,setReceipt]=useState('');
+  const [editing,setEditing]=useState(null);
   const [history,setHistory]=useState([]);
   const [queue,setPending]=useState([]);
   const pending=queue.filter(q=>q.kind!=='expense');
@@ -119,7 +121,7 @@ export default function Sales({request, asset, date, statuses,api}) {
   const historyVersion=useRef(0);
 
   function logout(){
-    forget(); setProfile(null);setHistory([]);setCatalog([]);setCode('');setPending([]);
+    forget(); setProfile(null);setEditing(null);setHistory([]);setCatalog([]);setCode('');setPending([]);
     queuedId.current='';lastPending.current=[];setPage('home');setReceipt('');
     historyVersion.current++;
   }
@@ -184,7 +186,7 @@ export default function Sales({request, asset, date, statuses,api}) {
       if(key!==savedAccess())return;
       if(e.status===401){
         setError('دسترسی این کد لغو شده است. برای پیگیری سفارش‌های ذخیره‌شده با مدیر تماس بگیرید.');
-        setProfile(null);setHistory([]);forget();setCode('');setPage('home');setPending([]);lastPending.current=[];queuedId.current='';
+        setProfile(null);setEditing(null);setHistory([]);forget();setCode('');setPage('home');setPending([]);lastPending.current=[];queuedId.current='';
       }else if(manual)setError('به‌روزرسانی انجام نشد. آخرین فهرست ذخیره‌شده در دسترس است.');
     }finally{
       clearTimeout(timer);
@@ -259,6 +261,7 @@ export default function Sales({request, asset, date, statuses,api}) {
   }
 
   function back(){
+    if (editing) {document.querySelector('.inv-sheet header button')?.click();return true}
     if (busy) return true;
     if (target) { setTarget(''); setError(''); return true; }
     if (page==='home') return false;
@@ -317,14 +320,18 @@ export default function Sales({request, asset, date, statuses,api}) {
           {history.length>0&&<h2>{manager?'همهٔ سفارش‌ها':'سفارش‌های من در سایت'}</h2>}
           {!pending.length&&!history.length&&online&&!busy&&!error&&!receipt&&<p>سفارشی برای نمایش وجود ندارد.</p>}
           {history.map(o=><details className="sales-panel sales-record" key={o.id}><summary><div><b>{o.shop_name||o.mobile}</b><small>{date(o.created_at)}</small></div><div><em>{statuses[o.status]}</em><b>{price(o.total_price)}</b></div><ChevronDown size={16}/></summary>
-            <small dir="ltr">{o.order_number}</small>
-            {manager&&<p>{[o.agent||'سایت',o.mobile,o.city,o.shop_phone,o.instagram,o.address].filter(Boolean).join(' · ')}</p>}
+            <small dir="ltr">{o.invoice_number||o.order_number}</small>
+            <button type="button" className="inv-edit" onClick={()=>setEditing(o)}><PenLine size={17}/>ویرایش فاکتور و وضعیت</button>
+            {<p>{[o.agent||'سایت',o.mobile,o.city,o.shop_phone,o.instagram,o.address].filter(Boolean).join(' · ')}</p>}
             {o.items.map(i=><p key={i.id}>{i.product_name} {i.color} · {i.pieces ? fa(i.pieces)+' عدد' : fa(i.packs)+' بسته '+fa(i.units_per_pack)+' عددی'} · {price(i.line_total)}</p>)}
             {o.engraving && <p>حکاکی‌ ـ {o.engraving}</p>}{o.photo_count>0 && <p>{fa(o.photo_count)} عکس حکاکی</p>}{o.notes && <p>{o.notes}</p>}
           </details>)}
         </>}
       </main>
     </>}
+    {editing&&<InvoiceEditor order={editing} scope="sales" token={code} {...{request,statuses}}
+      products={catalog.flatMap(c=>c.products)} onClose={()=>setEditing(null)}
+      onSaved={()=>{setEditing(null);setReceipt('تغییرات فاکتور ثبت شد');loadHistory(code);refresh(code,true)}}/>}
     {target && <div className="sales-overlay"><form className="sales-panel" onSubmit={e=>{e.preventDefault();open(target,new FormData(e.target).get('code'))}}>
       <h2>ورود بازاریاب</h2><p>کدی را که مدیر حک نگار به شما داده وارد کنید.</p>
       <input name="code" dir="ltr" required placeholder="کد دسترسی" autoComplete="off" autoCapitalize="none" maxLength={60}/>

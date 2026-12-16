@@ -152,7 +152,7 @@ def order_pdf(orders, settings, attachments, period=None):
                 "فایل حذف شده" if order.get("logo_deleted_at") else "",
             ]) or ["—"]
             info = lines(6, [
-                order["order_number"], jalali(local.date()) + local.strftime("   %H:%M"),
+                (order.get("invoice_number") or order["order_number"]), jalali(local.date()) + local.strftime("   %H:%M"),
                 STATUS.get(order["status"], order["status"]) + "  ·  " + (order.get("agent") or "سایت"),
                 "آماده‌سازی   "+order["estimated_ready_date"] if order.get("estimated_ready_date") else "",
             ])
@@ -186,7 +186,7 @@ def order_pdf(orders, settings, attachments, period=None):
                     current.append((0, [c[:available] for c in cells]))
                     products[0] = (length-available, [c[available:] for c in cells])
                     used = available
-                identity = [] if first else ["ادامه", order["order_number"]]
+                identity = [] if first else ["ادامه", (order.get("invoice_number") or order["order_number"])]
                 block = max(used, min(available, max(len(shop)+len(identity),len(info),len(engraving))))
                 h = block*leading+2*padding
                 band(y, h, PAPER if seq%2 else "#FFFFFF")
@@ -250,12 +250,14 @@ def order_pdf(orders, settings, attachments, period=None):
     for order in orders:
         code = ""
         ensure(140)
-        code = order["order_number"]
+        code = (order.get("invoice_number") or order["order_number"])
         local = datetime.fromisoformat(order["created_at"]).astimezone(TEHRAN)
         band(y, 26, "#EEDCC3")
         label(width-margin-8, y+17, code, 10)
         label(margin+8, y+17, jalali(local.date()) + local.strftime("   %H:%M"), 10, BROWN, "left")
         y += 31
+        if code != order["order_number"]:
+            paragraph("کد پیگیری   " + order["order_number"])
         paragraph(("مشتری   " + order["shop_name"] + "     |     " if order["shop_name"] else "") +
                   ("بازاریاب   " + order["agent"] if order.get("agent") else "سفارش سایت"))
         contact = [k+"   "+order[v] for k,v in [("موبایل","mobile"),("تلفن حکاکی","shop_phone"),

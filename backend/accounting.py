@@ -49,7 +49,7 @@ def statement(conn, start, end):
     validate(start,end)
     args = (start.isoformat(),end.isoformat())
     rows = [dict(row) for row in conn.execute("""
-        SELECT o.order_number AS ref, COALESCE(NULLIF(o.shop_name,''),o.mobile) AS title,
+        SELECT COALESCE(NULLIF(o.invoice_number,''),o.order_number) AS ref, COALESCE(NULLIF(o.shop_name,''),o.mobile) AS title,
                o.total_price AS amount, 'income' AS kind, d.day IS NULL AS estimated,
                COALESCE(d.day,date(o.created_at,'+210 minutes')) AS business_day
         FROM orders o LEFT JOIN order_delivery d ON d.order_id=o.id

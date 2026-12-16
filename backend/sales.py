@@ -1,5 +1,7 @@
 """Mobile sales, sharing the shop's products, stock and order ledger."""
 import hashlib
+import re
+from collections import Counter
 import io
 import secrets
 from datetime import date, datetime, time, timedelta, timezone
@@ -33,6 +35,7 @@ def migrate(conn):
         CREATE INDEX IF NOT EXISTS order_lines_by_order ON order_items(order_id);
     """)
     for table, field, definition in [
+        ("orders", "invoice_number", "TEXT NOT NULL DEFAULT ''"),
         ("sales_agents", "role", "TEXT NOT NULL DEFAULT 'agent'"),
         ("products", "loose_units", "INTEGER NOT NULL DEFAULT 0 CHECK(loose_units>=0)"),
         ("order_items", "pieces", "INTEGER NOT NULL DEFAULT 0"),
@@ -75,7 +78,98 @@ def order_data(conn, row):
             FROM sales_orders s JOIN sales_agents a ON a.id=s.agent_id WHERE s.order_id=?""",
             (row["id"],)).fetchone()
         data.update(info)
+    data["invoice_number"] = data["invoice_number"] or data["order_number"]
+    data["revision"] = digest(repr([data[k] for k in (
+        "id","invoice_number","shop_name","mobile","city","shop_phone","instagram","address",
+        "notes","status","estimated_ready_date","payment_status","items")] + [data.get("engraving")]))
     return data
+
+
+class InvoiceEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    revision: str
+    invoice_number: str = Field(max_length=48)
+    shop_name: str = Field(max_length=120)
+    mobile: str = Field(max_length=20)
+    city: str = Field(max_length=80)
+    shop_phone: str = Field(max_length=200)
+    instagram: str = Field(max_length=3000)
+    address: str = Field(max_length=500)
+    notes: str = Field(max_length=20000)
+    engraving: str = Field(max_length=3000)
+    status: Literal["new", "confirmed", "production", "shipped", "delivered", "cancelled"]
+    estimated_ready_date: str = Field(max_length=20)
+    items: list[Line] = Field(min_length=1, max_length=300)
+
+
+def edit_invoice(conn, oid, edit, agent):
+    conn.execute("BEGIN IMMEDIATE")
+    if agent and agent["role"] != "manager" and not conn.execute(
+        "SELECT 1 FROM sales_orders WHERE order_id=? AND agent_id=?", (oid, agent["id"])
+    ).fetchone():
+        raise HTTPException(403, "فقط سفارش‌های خودتان را می‌توانید ویرایش کنید")
+    row = conn.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+    if not row:
+        raise HTTPException(404, "سفارش پیدا نشد")
+    old = order_data(conn, row)
+    if old["revision"] != edit.revision:
+        raise HTTPException(409, "این سفارش تغییر کرده است. فهرست را به‌روز کنید و دوباره ویرایش کنید.")
+    number = edit.invoice_number.strip() or row["order_number"]
+    if not re.fullmatch(r"[a-zA-Z0-9۰-۹٠-٩._/-]+", number):
+        raise HTTPException(400, "برای شماره فاکتور از عدد، حروف انگلیسی، خط تیره یا ممیز استفاده کنید")
+    if conn.execute("""SELECT 1 FROM orders WHERE id<>? AND
+            (order_number=? COLLATE NOCASE OR invoice_number=? COLLATE NOCASE)""",
+            (oid, number, number)).fetchone():
+        raise HTTPException(409, "شماره فاکتور قبلاً استفاده شده است")
+    mobile = edit.mobile.strip()
+    if mobile and not re.fullmatch("09[0-9]{9}", mobile):
+        raise HTTPException(400, "شماره موبایل را با ۰۹ و یازده رقم وارد کنید")
+    if row["payment_method"] == "sales":
+        if not edit.shop_name.strip():
+            raise HTTPException(400, "نام مشتری لازم است")
+        conn.execute("UPDATE sales_orders SET engraving=? WHERE order_id=?", (edit.engraving, oid))
+    elif not mobile or len(edit.city.strip()) < 2:
+        raise HTTPException(400, "موبایل و شهر سفارش سایت لازم است")
+
+    # Compare physical units across all colors and lines, using historical pack sizes.
+    delta = Counter()
+    for item in old["items"]:
+        delta[item["product_id"]] += item["packs"] * item["units_per_pack"] + item["pieces"]
+    lines, total = [], 0
+    for line in edit.items:
+        if not line.name.strip():
+            raise HTTPException(400, "نام کالا را وارد کنید")
+        packs = line.quantity if line.unit == "pack" else 0
+        pieces = line.quantity if line.unit == "piece" else 0
+        units = pieces + packs * line.units_per_pack
+        amount = units * line.unit_price
+        total += amount
+        pid = line.product_id or 0
+        delta[pid] -= units
+        lines.append((oid, pid, line.name.strip(), packs, pieces, line.units_per_pack,
+                      line.unit_price, amount, line.color.strip()))
+    if total > 9007199254740991:
+        raise HTTPException(400, "مبلغ سفارش بیش از حد مجاز است")
+    for pid, change in delta.items():
+        if not pid or not change:
+            continue
+        product = conn.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
+        if not product or (change < 0 and not product["active"]):
+            raise HTTPException(409, "محصول در دسترس نیست")
+        size = product["units_per_pack"]
+        left = product["stock_packs"] * size + product["loose_units"] + change
+        if left < 0:
+            raise HTTPException(409, f"موجودی {product['name']} کافی نیست")
+        conn.execute("UPDATE products SET stock_packs=?,loose_units=? WHERE id=?",
+                     (*divmod(left, size), pid))
+    conn.execute("DELETE FROM order_items WHERE order_id=?", (oid,))
+    conn.executemany("""INSERT INTO order_items(order_id,product_id,product_name,packs,pieces,
+        units_per_pack,unit_price,line_total,color) VALUES (?,?,?,?,?,?,?,?,?)""", lines)
+    conn.execute("""UPDATE orders SET invoice_number=?,shop_name=?,mobile=?,city=?,shop_phone=?,
+        instagram=?,address=?,notes=?,status=?,estimated_ready_date=?,total_price=? WHERE id=?""",
+        (number, edit.shop_name.strip(), mobile, edit.city.strip(), edit.shop_phone, edit.instagram,
+         edit.address, edit.notes, edit.status, edit.estimated_ready_date, total, oid))
+    return conn.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
 
 
 def prepare_image(file):
@@ -119,7 +213,7 @@ def digest(code):
     return hashlib.sha256(code.encode()).hexdigest()
 
 
-def register(app, db, admin, owner, settings, logo_path, cleanup):
+def register(app, db, admin, owner, settings, logo_path, cleanup, notify_update):
     with db() as conn:
         migrate(conn)
 
@@ -171,14 +265,29 @@ def register(app, db, admin, owner, settings, logo_path, cleanup):
     def history(response: Response,agent=Depends(authenticated_agent)):
         response.headers["Cache-Control"]="private, no-store"
         with db() as conn:
-            if agent["role"]=="manager":
-                return [order_data(conn,row) for row in conn.execute("""SELECT id,order_number,shop_name,
-                    mobile,city,address,instagram,shop_phone,status,created_at,notes,payment_method,payment_status,
-                    total_price,estimated_ready_date FROM orders ORDER BY id DESC""")]
-            return [order_data(conn, row) for row in conn.execute("""SELECT o.id,o.order_number,o.shop_name,
-                o.status,o.created_at,o.notes,o.payment_method,o.total_price,o.estimated_ready_date
-                FROM orders o JOIN sales_orders s ON s.order_id=o.id
-                WHERE s.agent_id=? ORDER BY o.id DESC""", (agent["id"],))]
+            query = """SELECT id,order_number,invoice_number,shop_name,mobile,city,address,instagram,
+                shop_phone,status,created_at,notes,payment_method,payment_status,total_price,estimated_ready_date
+                FROM orders"""
+            args = ()
+            if agent["role"] != "manager":
+                query += " WHERE id IN (SELECT order_id FROM sales_orders WHERE agent_id=?)"
+                args = (agent["id"],)
+            return [order_data(conn,row) for row in conn.execute(query+" ORDER BY id DESC", args)]
+
+    def save_invoice(oid, edit, agent=None):
+        with db() as conn:
+            updated = edit_invoice(conn, oid, edit, agent)
+            revision = order_data(conn, updated)["revision"]
+        notify_update(updated)
+        return {"ok": True, "revision": revision}
+
+    @app.put("/api/admin/orders/{oid}/invoice", dependencies=[Depends(admin)])
+    def admin_edit(oid: int, edit: InvoiceEdit):
+        return save_invoice(oid, edit)
+
+    @app.put("/api/sales/orders/{oid}/invoice")
+    def sales_edit(oid: int, edit: InvoiceEdit, agent=Depends(authenticated_agent)):
+        return save_invoice(oid, edit, agent)
 
     @app.post("/api/sales/orders")
     def submit(payload: str = Form(...), photos: list[UploadFile] = File(default=[]),

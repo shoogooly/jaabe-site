@@ -1,0 +1,26 @@
+.inv-shade{position:fixed;inset:0;background:#160e0ac9;z-index:10000;display:grid;place-items:center;padding:12px;color:#422b21}
+.inv-sheet{display:flex;flex-direction:column;background:#fcf8f2;width:min(670px,100%);height:min(880px,94dvh);min-width:0;border-radius:20px;overflow:hidden;outline:none;font-size:14px;box-shadow:0 12px 64px #1a0d094d}
+.inv-sheet header,.inv-sheet footer>div,.inv-line>div,.inv-add{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.inv-sheet header{position:static;background:#382117;color:#fff4e3;padding:14px 20px}
+.inv-sheet small{display:block;opacity:.8;margin-top:3px}
+.inv-sheet fieldset{margin:0;border:none;min-inline-size:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px}
+.inv-sheet h3{margin:20px 0 8px;font-size:15px}
+.inv-sheet section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.inv-sheet label{display:grid;gap:5px;font-size:12px;min-width:0;text-align:right}
+.inv-sheet .rmdp-container{width:100%}
+.inv-sheet input,.inv-sheet textarea,.inv-sheet select{box-sizing:border-box;font:inherit;font-size:14px;padding:8px;min-width:0;width:100%;height:44px;background:white;color:#352116;border:1px solid #dbcdbb;border-radius:10px;margin:0}
+.inv-sheet textarea{height:82px;resize:vertical}
+.inv-sheet fieldset>label{margin-top:16px}
+.inv-sheet :is(input,textarea,select):focus{outline:2px solid #c6934e}
+.inv-sheet button,.inv-edit{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:10px;cursor:pointer;background:#f2e3ca;color:#563518;font:inherit;font-weight:bold;min-height:40px;padding:6px 12px;white-space:nowrap;transition:background .16s}
+.inv-sheet header button{background:#ffffff18;color:white}
+.inv-edit{margin:12px 0;background:linear-gradient(115deg,#f9df9f,#e5af60);width:100%}
+.inv-edit:hover,.inv-sheet button:hover{background:#e8bc78;color:#382117}
+.inv-sheet button:disabled{opacity:.6}
+.inv-line{background:#fff;border:1px solid #eadcc9;padding:12px;border-radius:14px;margin-bottom:12px}
+.inv-line button{font-size:12px;color:#923a25;background:#fff0eb}
+.inv-wide{grid-column:1/-1}
+.inv-sheet footer{background:white;color:#422b21;border-top:1px solid #eadcc9;padding:12px 18px;text-align:right}
+.inv-sheet footer p{font-size:12px;color:#9e3a18;margin:0 0 8px}
+.inv-sheet footer button{background:#56301f;color:#fff3dd;min-height:46px}
+@media(max-width:600px){.inv-shade{padding:0}.inv-sheet{height:100dvh;border-radius:0}.inv-sheet fieldset{padding:12px}.inv-sheet footer{padding:10px 12px calc(10px + env(safe-area-inset-bottom))}.inv-sheet footer button{font-size:13px}}
