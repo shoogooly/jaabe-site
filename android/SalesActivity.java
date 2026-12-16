@@ -100,6 +100,9 @@ public class SalesActivity extends Activity {
             OrderSync.kick(app,"",false);
             return true;
         }
+        @JavascriptInterface public boolean discardEdit(String key,String id) {
+            return OrderSync.discardEdit(getApplicationContext(),key,id);
+        }
         @JavascriptInterface public String list(String key) {
             return OrderSync.pending(getApplicationContext(),key);
         }

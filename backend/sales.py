@@ -32,6 +32,10 @@ def migrate(conn):
         CREATE TABLE IF NOT EXISTS engraving_photos(
           order_id INTEGER REFERENCES sales_orders(order_id) ON DELETE CASCADE,
           position INTEGER, jpeg BLOB NOT NULL, PRIMARY KEY(order_id,position));
+        CREATE TABLE IF NOT EXISTS invoice_receipts(
+          agent_id INTEGER NOT NULL REFERENCES sales_agents(id),
+          request_id TEXT NOT NULL, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+          revision TEXT NOT NULL, PRIMARY KEY(agent_id,request_id));
         CREATE INDEX IF NOT EXISTS order_lines_by_order ON order_items(order_id);
     """)
     for table, field, definition in [
@@ -102,8 +106,13 @@ class InvoiceEdit(BaseModel):
     items: list[Line] = Field(min_length=1, max_length=300)
 
 
+class OfflineEdit(BaseModel):
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    previous: list[str] = Field(default_factory=list, max_length=500)
+    invoice: InvoiceEdit
+
+
 def edit_invoice(conn, oid, edit, agent):
-    conn.execute("BEGIN IMMEDIATE")
     if agent and agent["role"] != "manager" and not conn.execute(
         "SELECT 1 FROM sales_orders WHERE order_id=? AND agent_id=?", (oid, agent["id"])
     ).fetchone():
@@ -276,6 +285,7 @@ def register(app, db, admin, owner, settings, logo_path, cleanup, notify_update)
 
     def save_invoice(oid, edit, agent=None):
         with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             updated = edit_invoice(conn, oid, edit, agent)
             revision = order_data(conn, updated)["revision"]
         notify_update(updated)
@@ -288,6 +298,32 @@ def register(app, db, admin, owner, settings, logo_path, cleanup, notify_update)
     @app.put("/api/sales/orders/{oid}/invoice")
     def sales_edit(oid: int, edit: InvoiceEdit, agent=Depends(authenticated_agent)):
         return save_invoice(oid, edit, agent)
+
+    @app.put("/api/sales/orders/{oid}/sync-invoice")
+    def sync_invoice(oid: int, payload: OfflineEdit, agent=Depends(authenticated_agent)):
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            def receipt(request_id):
+                return conn.execute("""SELECT revision FROM invoice_receipts
+                    WHERE agent_id=? AND request_id=? AND order_id=?""",
+                    (agent["id"],request_id,oid)).fetchone()
+
+            saved = receipt(payload.request_id)
+            if saved:
+                return {"request_id":payload.request_id, "revision":saved["revision"], "ok":True}
+            # A previous save may have committed while the phone was replacing its pending copy.
+            edit = payload.invoice
+            for previous in reversed(payload.previous):
+                saved = receipt(previous)
+                if saved:
+                    edit = edit.model_copy(update={"revision":saved["revision"]})
+                    break
+            updated = edit_invoice(conn,oid,edit,agent)
+            revision = order_data(conn,updated)["revision"]
+            conn.execute("INSERT INTO invoice_receipts VALUES (?,?,?,?)",
+                         (agent["id"],payload.request_id,oid,revision))
+        notify_update(updated)
+        return {"request_id":payload.request_id,"revision":revision,"ok":True}
 
     @app.post("/api/sales/orders")
     def submit(payload: str = Form(...), photos: list[UploadFile] = File(default=[]),

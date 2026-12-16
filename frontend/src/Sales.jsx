@@ -8,7 +8,7 @@ const fa = n => Number(n).toLocaleString('fa-IR');
 const price = n => fa(n)+' تومان';
 const asDigits = v => v.replace(/[۰-۹٠-٩]/g, c => String(c.charCodeAt(0) & 15)).replace(/[^0-9]/g,'');
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2,'0')).join('');
-import {cached, savedAccess, remember, forget, saveOrder, outbox, deliver, device} from './salesOutbox';
+import {cached, savedAccess, remember, forget, saveOrder, outbox, deliver, device, localHistory, keepHistory, discardEdit} from './salesOutbox';
 import {DatePicker,dateString,download} from './SalesAdmin';
 import Accounting from './Accounting';
 import {Download,Wallet} from 'lucide-react';
@@ -94,6 +94,16 @@ function Picture({url}){
   return <img loading="lazy" src={src} onError={()=>setSrc('/jewelry-box.png')} alt=""/>
 }
 
+function previewOrder(order,entry){
+  if(!entry)return order;
+  const invoice=entry.payload.invoice;
+  const items=invoice.items.map((i,id)=>({
+    ...i,id,product_name:i.name,packs:i.unit==='pack'?i.quantity:0,pieces:i.unit==='piece'?i.quantity:0,
+    line_total:i.unit_price*i.quantity*(i.unit==='pack'?i.units_per_pack:1)
+  }));
+  return {...order,...invoice,items,total_price:items.reduce((sum,i)=>sum+i.line_total,0)};
+}
+
 export default function Sales({request, asset, date, statuses,api}) {
   const [page,setPage] = useState('home');
   const [target,setTarget] = useState('');
@@ -106,7 +116,10 @@ export default function Sales({request, asset, date, statuses,api}) {
   const [editing,setEditing]=useState(null);
   const [history,setHistory]=useState([]);
   const [queue,setPending]=useState([]);
-  const pending=queue.filter(q=>q.kind!=='expense');
+  const pending=queue.filter(q=>q.kind!=='expense'&&q.kind!=='edit');
+  const edits=new Map(queue.filter(q=>q.kind==='edit').map(q=>[q.payload.order_id,q]));
+  const [historyAt,setHistoryAt]=useState(null);
+  const lastEdit=useRef('');
   const manager=profile?.me.role==='manager';
   const [revision,setRevision]=useState(0);
   const inspection=useRef(0);
@@ -119,12 +132,24 @@ export default function Sales({request, asset, date, statuses,api}) {
   const lastPending=useRef([]);
   const queuedId=useRef('');
   const historyVersion=useRef(0);
+  const loadedAccount=useRef('');
 
   function logout(){
-    forget(); setProfile(null);setEditing(null);setHistory([]);setCatalog([]);setCode('');setPending([]);
+    forget(); setProfile(null);setEditing(null);setHistory([]);setHistoryAt(null);loadedAccount.current='';lastEdit.current="";setCatalog([]);setCode('');setPending([]);
     queuedId.current='';lastPending.current=[];setPage('home');setReceipt('');
     historyVersion.current++;
   }
+
+  useEffect(()=>{
+    if(!code)return;
+    let cancelled=false;
+    localHistory(code).then(data=>{
+      if(!cancelled&&savedAccess()===code&&data&&loadedAccount.current!==code){
+        setHistory(old=>old.length?old:data.orders);setHistoryAt(old=>old||data.at);
+      }
+    }).catch(()=>setError('خواندن سوابق گوشی ممکن نشد.'));
+    return ()=>{cancelled=true};
+  },[code]);
 
   async function loadHistory(key){
     if (!navigator.onLine || !key) return;
@@ -133,7 +158,11 @@ export default function Sales({request, asset, date, statuses,api}) {
       const data=await request('/api/sales/orders',{headers:{Authorization:'Bearer '+key},cache:'no-store'});
       if(key!==savedAccess() || generation!==historyVersion.current)return;
       if(!Array.isArray(data))throw Error('دریافت سوابق ممکن نشد');
-      setHistory(data);setError('');
+      if(data.some(o=>!o.revision))throw Error('برای ویرایش آفلاین ابتدا سرور را به‌روز کنید.');
+      loadedAccount.current=key;
+      setHistory(data);setHistoryAt(Date.now());setError('');
+      await keepHistory(key,data);
+      return data;
     }catch(e){if(key===savedAccess() && generation===historyVersion.current)setError(networkError(e))}
   }
 
@@ -157,7 +186,12 @@ export default function Sales({request, asset, date, statuses,api}) {
       queuedId.current='';
       setReceipt('سایت سفارش را تأیید کرد و نسخهٔ گوشی پاک شد.');
     }
-    if(confirmed){setRevision(v=>v+1);if(pageRef.current==='history')loadHistory(key)}
+    if(rows.some(r=>r.error&&r.payload.request_id===lastEdit.current))setReceipt('');
+    if(lastEdit.current&&!ids.includes(lastEdit.current)){
+      lastEdit.current='';
+      setReceipt('ویرایش فاکتور در سایت ثبت شد.');
+    }
+    if(confirmed){setRevision(v=>v+1);loadHistory(key);refresh(key)}
   }
 
   async function refresh(key,manual=false,login=false){
@@ -186,7 +220,7 @@ export default function Sales({request, asset, date, statuses,api}) {
       if(key!==savedAccess())return;
       if(e.status===401){
         setError('دسترسی این کد لغو شده است. برای پیگیری سفارش‌های ذخیره‌شده با مدیر تماس بگیرید.');
-        setProfile(null);setEditing(null);setHistory([]);forget();setCode('');setPage('home');setPending([]);lastPending.current=[];queuedId.current='';
+        setProfile(null);setEditing(null);setHistory([]);setHistoryAt(null);loadedAccount.current='';lastEdit.current="";forget();setCode('');setPage('home');setPending([]);lastPending.current=[];queuedId.current='';
       }else if(manual)setError('به‌روزرسانی انجام نشد. آخرین فهرست ذخیره‌شده در دسترس است.');
     }finally{
       clearTimeout(timer);
@@ -195,13 +229,13 @@ export default function Sales({request, asset, date, statuses,api}) {
   }
 
   useEffect(()=>{
-    function resume(){
+    function resume(event){
       setOnline(navigator.onLine);
       if(document.hidden||!code)return;
       inspect(code).catch(e=>setError(e.message));
       if(navigator.onLine){
         refresh(code);sync(code);
-        if(page==='history')loadHistory(code);
+        if(event||page==='history'||!loadedAccount.current)loadHistory(code);
       }
     }
     function offline(){setOnline(false)}
@@ -250,6 +284,43 @@ export default function Sales({request, asset, date, statuses,api}) {
     setError('');setPage('history');
     inspect(code).catch(e=>setError(e.message));
     sync(code);
+  }
+
+  async function queueEdit(invoice){
+    const key=code;
+    if(!cached(key)||!invoice.revision)throw Error('برای دریافت نسخهٔ قابل ویرایش، ابتدا سفارش‌ها را به‌روز کنید.');
+    const previous=editing.pending?.payload;
+    const payload={request_id:requestId(),order_id:editing.order.id,invoice,
+      previous:previous&&!editing.resolve?[...previous.previous,previous.request_id].slice(-500):[]};
+    await saveOrder(key,payload,[],'edit');
+    if(savedAccess()!==key)return;
+    if(previous)lastPending.current=lastPending.current.filter(id=>id!==previous.request_id);
+    lastPending.current.push(payload.request_id);
+    lastEdit.current=payload.request_id;
+    setEditing(null);setReceipt('ویرایش روی گوشی ذخیره شد. پس از اتصال، خودکار ارسال می‌شود.');
+    setError('');
+    inspect(key).catch(e=>setError(e.message));
+    sync(key);
+  }
+
+  async function resolveEdit(order,entry,discard){
+    if(!navigator.onLine)return setError('برای بررسی نسخهٔ سایت به اینترنت وصل شوید.');
+    try{
+      const data=await loadHistory(code);
+      const latest=data?.find(o=>o.id===order.id);
+      if(!latest||code!==savedAccess())return;
+      if(discard){
+        if(!confirm('ویرایش ارسال‌نشده حذف و نسخهٔ سایت جایگزین شود؟'))return;
+        await discardEdit(code,entry.payload.request_id);
+        lastEdit.current='';
+        setReceipt('نسخهٔ سایت انتخاب شد.');
+        await inspect(code);
+        return;
+      }
+      const changed=latest.revision!==entry.payload.invoice.revision;
+      if(changed&&!confirm('نسخهٔ سایت تغییر کرده است. با ذخیرهٔ مجدد، اطلاعات گوشی جایگزین تغییرات سایت می‌شود. برای بررسی ویرایش ادامه می‌دهید؟'))return;
+      setEditing({order:{...previewOrder(latest,entry),revision:latest.revision},pending:entry,resolve:true});
+    }catch(e){setError(networkError(e))}
   }
 
   async function expense(payload){
@@ -306,7 +377,8 @@ export default function Sales({request, asset, date, statuses,api}) {
           <OrderForm {...{catalog,asset,dirty,busy,setBusy,submit}}/>
         </> : <>
           {receipt && <div className="sales-receipt" role="status"><Check/>{receipt}</div>}
-          {!online && <small>آفلاین هستید. دریافت سوابق و گزارش به اینترنت نیاز دارد.</small>}
+          {!online && <small>{historyAt?'آفلاین · آخرین دریافت '+date(historyAt)+' · ویرایش‌ها پس از اتصال ارسال می‌شوند.':'برای دریافت اولین فهرست سفارش‌ها یک بار به اینترنت وصل شوید.'}</small>}
+          {edits.size>0&&<p className="sales-freshness">{fa(edits.size)} ویرایش روی گوشی · {Array.from(edits.values()).some(e=>e.error)?'موارد نیازمند بررسی را باز کنید.':'در انتظار تأیید سایت'}</p>}
           {pending.length>0&&<div className="sales-row"><h2>روی گوشی · {fa(pending.length)}</h2>
             <button disabled={!online} onClick={()=>sync(code,true)}><RefreshCw size={17}/>تلاش دوباره</button></div>}
           {pending.map(({payload:p,created,error:problem,photoCount})=>
@@ -316,22 +388,36 @@ export default function Sales({request, asset, date, statuses,api}) {
               {p.items.map((i,n)=><p key={n}>{i.name} {i.color} · {fa(i.quantity)} {i.unit==='piece'?'عدد':'بستهٔ '+fa(i.units_per_pack)+' عددی'}</p>)}
               <p>{p.engraving} {p.notes} {photoCount>0&&fa(photoCount)+' عکس'}</p>
             </details>)}
-          <Report {...{code,api,online,manager}} pending={pending.length}/>
+          <Report {...{code,api,online,manager}} pending={pending.length+edits.size}/>
           {history.length>0&&<h2>{manager?'همهٔ سفارش‌ها':'سفارش‌های من در سایت'}</h2>}
           {!pending.length&&!history.length&&online&&!busy&&!error&&!receipt&&<p>سفارشی برای نمایش وجود ندارد.</p>}
-          {history.map(o=><details className="sales-panel sales-record" key={o.id}><summary><div><b>{o.shop_name||o.mobile}</b><small>{date(o.created_at)}</small></div><div><em>{statuses[o.status]}</em><b>{price(o.total_price)}</b></div><ChevronDown size={16}/></summary>
+          {history.map(original=>{
+            const entry=edits.get(original.id);
+            const o=previewOrder(original,entry);
+            return <details className="sales-panel sales-record" key={o.id}><summary><div><b>{o.shop_name||o.mobile}</b><small>{date(o.created_at)}</small>
+              {entry&&<small style={{color:entry.error?'#ae321d':'#925416'}}>{entry.error?'نیاز به بررسی':'ویرایش در صف ارسال'}</small>}
+            </div><div><em>{statuses[o.status]}</em><b>{price(o.total_price)}</b></div><ChevronDown size={16}/></summary>
             <small dir="ltr">{o.invoice_number||o.order_number}</small>
-            <button type="button" className="inv-edit" onClick={()=>setEditing(o)}><PenLine size={17}/>ویرایش فاکتور و وضعیت</button>
+            {entry?.error&&<div className="sales-alert"><p>{entry.error}</p>
+              <p>نسخهٔ سایت · {original.shop_name||original.mobile} · {statuses[original.status]} · {price(original.total_price)}</p>
+              <details><summary>مشاهدهٔ اطلاعات سایت</summary>
+                <p>{[original.invoice_number,original.mobile,original.city,original.shop_phone,original.instagram,original.address,original.estimated_ready_date].filter(Boolean).join(' · ')}</p>
+                {original.items.map(i=><p key={i.id}>{i.product_name} {i.color} · {i.pieces||i.packs*i.units_per_pack} عدد · {price(i.line_total)}</p>)}
+                <p>{original.engraving} {original.notes}</p>
+              </details>
+              <button type="button" className="sales-link" onClick={()=>resolveEdit(original,entry,true)}>کنار گذاشتن تغییرات گوشی</button>
+            </div>}
+            <button type="button" className="inv-edit" onClick={()=>entry?.error&&online?resolveEdit(original,entry,false):setEditing({order:o,pending:entry})}><PenLine size={17}/>{entry?.error?'بررسی و ویرایش مجدد':'ویرایش فاکتور و وضعیت'}</button>
             {<p>{[o.agent||'سایت',o.mobile,o.city,o.shop_phone,o.instagram,o.address].filter(Boolean).join(' · ')}</p>}
             {o.items.map(i=><p key={i.id}>{i.product_name} {i.color} · {i.pieces ? fa(i.pieces)+' عدد' : fa(i.packs)+' بسته '+fa(i.units_per_pack)+' عددی'} · {price(i.line_total)}</p>)}
             {o.engraving && <p>حکاکی‌ ـ {o.engraving}</p>}{o.photo_count>0 && <p>{fa(o.photo_count)} عکس حکاکی</p>}{o.notes && <p>{o.notes}</p>}
-          </details>)}
+          </details>})}
         </>}
       </main>
     </>}
-    {editing&&<InvoiceEditor order={editing} scope="sales" token={code} {...{request,statuses}}
+    {editing&&<InvoiceEditor order={editing.order} queueEdit={queueEdit} scope="sales" token={code} {...{request,statuses}}
       products={catalog.flatMap(c=>c.products)} onClose={()=>setEditing(null)}
-      onSaved={()=>{setEditing(null);setReceipt('تغییرات فاکتور ثبت شد');loadHistory(code);refresh(code,true)}}/>}
+      />}
     {target && <div className="sales-overlay"><form className="sales-panel" onSubmit={e=>{e.preventDefault();open(target,new FormData(e.target).get('code'))}}>
       <h2>ورود بازاریاب</h2><p>کدی را که مدیر حک نگار به شما داده وارد کنید.</p>
       <input name="code" dir="ltr" required placeholder="کد دسترسی" autoComplete="off" autoCapitalize="none" maxLength={60}/>

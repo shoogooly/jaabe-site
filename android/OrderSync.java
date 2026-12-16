@@ -64,7 +64,9 @@ public class OrderSync extends JobService {
             File dir = folder(ctx);
             if (!dir.isDirectory() && !dir.mkdirs()) return false;
             for (File file : entries(ctx)) if (file.getName().endsWith("-"+id+".json")) return true;
-            String name = System.currentTimeMillis()+"-"+id;
+            boolean invoice = "edit".equals(record.optString("kind"));
+            String name = invoice ? "edit-"+UUID.nameUUIDFromBytes(key.getBytes("UTF-8"))+"-"+record.getJSONObject("payload").getInt("order_id")
+                                  : System.currentTimeMillis()+"-"+id;
             temp = new File(dir,name+".tmp");
             byte[] data = json.getBytes("UTF-8");
             if (data.length>28*1024*1024) return false;
@@ -72,7 +74,9 @@ public class OrderSync extends JobService {
                 stream.write(data);
                 stream.getFD().sync();
             }
-            if (!temp.renameTo(new File(dir,name+".json"))) return false;
+            File target = new File(dir,name+".json");
+            if (!temp.renameTo(target)) return false;
+            if (invoice) state(ctx).edit().remove(target.getName()).commit();
         } catch (Exception e) { return false; }
         finally { if (temp!=null && temp.exists()) temp.delete(); }
         return true;
@@ -103,17 +107,43 @@ public class OrderSync extends JobService {
         c.setRequestProperty("Authorization","Bearer "+key);
         return c;
     }
+    // A replacement may arrive during the HTTP request. Only finish the exact revision sent.
+    private static synchronized void finish(Context ctx,File file,String id,String error) throws Exception {
+        if (!id.equals(load(file).getJSONObject("payload").getString("request_id"))) return;
+        if (error!=null) {
+            state(ctx).edit().putString(file.getName(),error).apply();
+            return;
+        }
+        if (!file.delete()) throw new IOException("cleanup");
+        state(ctx).edit().remove(file.getName()).apply();
+    }
+    static synchronized boolean discardEdit(Context ctx,String key,String id) {
+        try {
+            for (File file:entries(ctx)) {
+                if (!file.getName().startsWith("edit-")) continue;
+                JSONObject record=load(file);
+                if (key.equals(record.getString("key")) && id.equals(record.getJSONObject("payload").getString("request_id"))
+                        && state(ctx).contains(file.getName())) {
+                    finish(ctx,file,id,null);
+                    return true;
+                }
+            }
+        } catch(Exception ignored) {}
+        return false;
+    }
     private static void send(Context ctx,File file) throws Exception {
         JSONObject data=load(file);
         JSONObject order=data.getJSONObject("payload");
         String id=order.getString("request_id");
         boolean expense="expense".equals(data.optString("kind"));
-        HttpsURLConnection c=connect(expense ? "accounting/expenses" : "orders",data.getString("key"));
+        boolean edit="edit".equals(data.optString("kind"));
+        String path=edit ? "orders/"+order.getInt("order_id")+"/sync-invoice" : expense ? "accounting/expenses" : "orders";
+        HttpsURLConnection c=connect(path,data.getString("key"));
         try {
             String boundary="sales-"+id;
-            c.setRequestMethod("POST");
+            c.setRequestMethod(edit ? "PUT" : "POST");
             c.setDoOutput(true);
-            if (expense) {
+            if (expense || edit) {
                 c.setRequestProperty("Content-Type","application/json");
                 try(OutputStream out=c.getOutputStream()) {
                     out.write(order.toString().getBytes("UTF-8"));
@@ -135,18 +165,17 @@ public class OrderSync extends JobService {
             int status=c.getResponseCode();
             if (status==200) {
                 JSONObject receipt=new JSONObject(new String(read(c.getInputStream(),65536),"UTF-8"));
-                boolean confirmed=expense ? receipt.optBoolean("recorded") : receipt.optString("order_number").startsWith("HJ-S-");
+                boolean confirmed=edit ? receipt.optBoolean("ok") && receipt.optString("revision").length()==64 : expense ? receipt.optBoolean("recorded") : receipt.optString("order_number").startsWith("HJ-S-");
                 if (!id.equals(receipt.optString("request_id")) || !confirmed)
                     throw new IOException("receipt");
-                if (!file.delete()) throw new IOException("cleanup");
-                state(ctx).edit().remove(file.getName()).apply();
+                finish(ctx,file,id,null);
             } else if (status==400 || status==401 || status==403 || status==409 || status==413 || status==422) {
                 String message="نیاز به بررسی سفارش یا دسترسی بازاریاب";
                 try {
                     Object detail=new JSONObject(new String(read(c.getErrorStream(),65536),"UTF-8")).opt("detail");
                     if (detail instanceof String) message=(String)detail;
                 } catch (Exception ignored) {}
-                state(ctx).edit().putString(file.getName(),message).apply();
+                finish(ctx,file,id,message);
             } else throw new IOException("network");
         } finally { c.disconnect(); }
     }
@@ -175,7 +204,7 @@ public class OrderSync extends JobService {
         if (manual) {
             for (File f:entries(ctx)) {
                 try {
-                    if (key.equals(load(f).getString("key"))) state(ctx).edit().remove(f.getName()).apply();
+                    if (!f.getName().startsWith("edit-") && key.equals(load(f).getString("key"))) state(ctx).edit().remove(f.getName()).apply();
                 } catch (Exception ignored) {}
             }
         }

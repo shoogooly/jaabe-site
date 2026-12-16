@@ -15,7 +15,7 @@ const initial=o=>({...Object.fromEntries(fields.map(k=>[k,o[k]||''])),items:o.it
   unit:i.pieces?'piece':'pack',unit_price:i.unit_price,units_per_pack:i.units_per_pack
 }))});
 
-export default function InvoiceEditor({order,products,statuses,request,token,scope,onClose,onSaved}){
+export default function InvoiceEditor({order,products,statuses,request,token,scope,onClose,onSaved,queueEdit}){
   const [form,setForm]=useState(()=>initial(order));
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -56,6 +56,12 @@ export default function InvoiceEditor({order,products,statuses,request,token,sco
     if(busy)return;
     if(!form.items.length)return setError('حداقل یک کالا اضافه کنید.');
     if(!Number.isSafeInteger(total))return setError('مبلغ فاکتور معتبر نیست.');
+    if(form.items.some(i=>!i.name.trim()||i.quantity<1||i.units_per_pack<1||i.unit_price===''))return setError('نام، تعداد و قیمت کالاها را کامل کنید.');
+    if(queueEdit){
+      setBusy(true);setError('');
+      try{await queueEdit(form)}catch(e){setError(e.message)}finally{setBusy(false)}
+      return;
+    }
     if(!navigator.onLine)return setError('برای ذخیرهٔ ویرایش به اینترنت وصل شوید و دوباره تلاش کنید.');
     setBusy(true);setError('');
     try{
